@@ -6,7 +6,7 @@ UNiNUS 溫室風扇卡片 — Home Assistant Lovelace 自訂卡片。
 
 ## 狀態
 
-**開發中** — M0 骨架+M1 顯示層完成(卡片渲染、風扇動畫、讀值門檻配色、佈局、副標題、more-info 捷徑、keyed DOM 修補、明暗主題;31 項契約測試+離線展示台雙主題驗證)。M2 編輯器進行中。尚未發布。完整實作計畫見 [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md)。
+**開發中** — M0 骨架+M1 顯示層+M2 編輯器完成(卡片渲染、風扇動畫、讀值門檻配色、佈局、副標題、more-info 捷徑、keyed DOM 修補、明暗主題;Lovelace 卡片編輯器:風扇子卡管理、實體選擇、門檻參照、auto_master 選取、引擎指紋探索面板;46 項契約測試+離線展示台驗證)。M3 引擎協作進行中。尚未發布。完整實作計畫見 [docs/IMPLEMENTATION-PLAN.md](docs/IMPLEMENTATION-PLAN.md)。
 
 ## 協作模式
 

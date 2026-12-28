@@ -10,6 +10,8 @@
   .bar button{font:inherit;color:#e6edf3;background:#161b22;border:1px solid #30363d;border-radius:8px;padding:6px 12px;cursor:pointer}
   .bar button.on{border-color:#f0b429;color:#f0b429}
   #stage{max-width:920px;margin:0 auto}
+  #editor-stage{max-width:920px;margin:24px auto 0}
+  h2.section{color:#e6edf3;font-size:14px;margin:0 0 8px}
   body.light{background:#dfe7e2}
 </style>
 </head>
@@ -22,12 +24,45 @@
   <button data-scene="manual">手動模式(開關=關)</button>
   <button data-scene="fault">故障(未知+感測缺值)</button>
 </div>
+<h2 class="section">卡片</h2>
 <div id="stage"></div>
+<h2 class="section">編輯器(M2)</h2>
+<div id="editor-stage"></div>
 <script src="../uninus-greenhouse-fan-card.js"></script>
 <script>
+// IIFE: keeps every top-level binding out of the global lexical scope —
+// injected runtimes (browser harnesses, extensions) can otherwise collide
+// with a bare `const card = ...` and kill the whole script at instantiation.
+(function(){
   const st = (entity_id, state, attributes = {}) => ({ entity_id, state, attributes });
   const tempAttrs = { unit_of_measurement: '°C', device_class: 'temperature' };
   const humAttrs = { unit_of_measurement: '%', device_class: 'humidity' };
+
+  // 引擎感測器 fixtures(指紋比對用;屬性形狀沿引擎 sensor.py 契約)
+  const engineSensors = [
+    st('sensor.rule_north_on', 'match', {
+      friendly_name: '北區高溫開啟', rule_id: 'r1', group_id: 'g1', group: '溫室風扇群組',
+      actions: [{ kind: 'device_turn_on', target: 'fan.north', service: null, event_type: null, data: null, delay_after: null, on_failure: null }],
+      conditions: [{ kind: 'compare', sensor: 'sensor.north_t', op: 'gt', resolved: 29, current: 29.6, matched: true }],
+      last_fired: Math.floor(Date.now() / 1000) - 120, fired_count: 5, actuation_enabled: true,
+    }),
+    st('sensor.rule_south_off', 'no_match', {
+      friendly_name: '南區低溫關閉', rule_id: 'r2', group_id: 'g1', group: '溫室風扇群組',
+      actions: [{ kind: 'device_turn_off', target: 'fan.south', service: null, event_type: null, data: null, delay_after: null, on_failure: null }],
+      conditions: [{ kind: 'compare', sensor: 'sensor.south_t', op: 'lt', resolved: 25, current: 24.0, matched: true }],
+      last_fired: null, fired_count: 0, actuation_enabled: true,
+    }),
+    st('sensor.group_summary', '1/2', {
+      group_id: 'g1', matched: 1, enabled_count: 2, enabled: true,
+      rules: [{ id: 'r1', name: '北區高溫開啟', enabled: true, matched: true, last_fired: null, fired_count: 5 }],
+      auto_master: true, actuation_enabled: true, semantics: {},
+    }),
+    st('sensor.engine_feed', '溫室風扇群組·北區高溫開啟', {
+      recent: [{ group: '溫室風扇群組', rule: '北區高溫開啟', ts: Math.floor(Date.now() / 1000) - 120 }],
+      record_count: 7, actuation_enabled: true, semantics: {},
+    }),
+    st('binary_sensor.group_fault', 'off', { group_id: 'g1', faults: [] }),
+  ];
 
   const scenes = {
     normal: [
@@ -55,7 +90,7 @@
     ],
   };
 
-  const config = {
+  let config = {
     type: 'custom:uninus-greenhouse-fan-card',
     title: '溫室風扇 · 北區',
     subtitle_mode: 'text',
@@ -77,25 +112,38 @@
   const card = document.createElement('uninus-greenhouse-fan-card');
   stage.appendChild(card);
 
+  const editorStage = document.getElementById('editor-stage');
+  const editor = document.createElement('uninus-greenhouse-fan-card-editor');
+  editorStage.appendChild(editor);
+
   let currentScene = 'normal';
   const applyHass = () => {
-    const states = Object.fromEntries(scenes[currentScene].map((s) => [s.entity_id, s]));
-    card.hass = { states, callService: () => {} };
+    const states = Object.fromEntries([...scenes[currentScene], ...engineSensors].map((s) => [s.entity_id, s]));
+    const hass = { states, callService: () => {} };
+    card.hass = hass;
+    editor.hass = hass;
   };
 
   window.__moreInfoEvents = [];
   card.addEventListener('hass-more-info', (e) => window.__moreInfoEvents.push(e.detail.entityId));
+  window.__configChanges = [];
+  editor.addEventListener('config-changed', (e) => {
+    window.__configChanges.push(e.detail.config);
+    config = e.detail.config;
+    card.setConfig(config);
+  });
 
   card.setConfig(config);
+  editor.setConfig(config);
   applyHass();
 
   document.getElementById('bar').addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     if (!btn) return;
     if (btn.dataset.theme) {
-      config.theme = btn.dataset.theme;
+      config = { ...config, theme: btn.dataset.theme };
       document.body.classList.toggle('light', btn.dataset.theme === 'light');
-      card.setConfig({ ...config });
+      card.setConfig(config);
     } else if (btn.dataset.scene) {
       currentScene = btn.dataset.scene;
       applyHass();
@@ -106,6 +154,7 @@
       other.classList.toggle('on', active);
     }
   });
+})();
 </script>
 </body>
 </html>

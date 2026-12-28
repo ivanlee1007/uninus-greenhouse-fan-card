@@ -3,17 +3,23 @@
 // Registers the card element with the UNPREFIXED tag name. HA's card picker
 // prepends `custom:` itself (cardKey / _renderCardElement); registering
 // `custom:<tag>` here would double-prefix it and the picker spins forever
-// (family pitfall, rule-engine-card v0.19.1).
-//
-// NO getConfigElement(): the on-card editor lands in M2. Returning an
-// unregistered editor element stalls the picker's add flow.
+// (family pitfall, rule-engine-card v0.19.1). The M2 editor element is
+// registered here too — getConfigElement must only ever return a REGISTERED
+// class, or the picker's add-flow stalls.
 
 import { UninusGreenhouseFanCard } from './fan-card.js';
+import { UninusGreenhouseFanCardEditor } from './fan-editor.js';
 
 const TAG = 'uninus-greenhouse-fan-card';
+const EDITOR_TAG = 'uninus-greenhouse-fan-card-editor';
 
 if (!customElements.get(TAG)) {
   customElements.define(TAG, UninusGreenhouseFanCard);
+}
+// M2: register the editor element BEFORE the card can return it via
+// getConfigElement — the family pitfall that stalls the picker add-flow.
+if (!customElements.get(EDITOR_TAG)) {
+  customElements.define(EDITOR_TAG, UninusGreenhouseFanCardEditor);
 }
 
 window.customCards = window.customCards || [];

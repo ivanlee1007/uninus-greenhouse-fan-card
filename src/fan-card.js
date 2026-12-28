@@ -12,6 +12,7 @@
 
 import { cleanConfig } from './fan-model.js';
 import { buildCardMarkup } from './fan-view.js';
+import { UninusGreenhouseFanCardEditor } from './fan-editor.js';
 
 const nodeKey = (node) => (node.nodeType === 1
   ? (node.getAttribute('data-key') || (node.hasAttribute('data-mode') ? `mode:${node.getAttribute('data-mode')}` : ''))
@@ -47,6 +48,12 @@ const PATCH_REGIONS = ['.header', '.global summary', '.fans', '.card-note'];
 export class UninusGreenhouseFanCard extends HTMLElement {
   static get buildVersion() {
     return typeof __CARD_VERSION__ !== 'undefined' ? __CARD_VERSION__ : '0.0.0-dev';
+  }
+
+  // Family pitfall: getConfigElement must return a REGISTERED editor class,
+  // or the picker add-flow stalls. index.js defines the tag before use.
+  static getConfigElement() {
+    return UninusGreenhouseFanCardEditor;
   }
 
   constructor() {
