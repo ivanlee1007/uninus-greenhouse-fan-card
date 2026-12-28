@@ -224,6 +224,7 @@ export class UninusGreenhouseFanCardEditor extends HTMLElement {
         ${fieldControl('主題', 'scalar:theme', c.theme, 'select')}
         <div class="field"><label class="details-option"><input type="checkbox" data-editor-target="scalar:show_device_details"${c.show_device_details ? ' checked' : ''}> 顯示裝置診斷行</label></div>
         <div class="field"><label class="details-option"><input type="checkbox" data-editor-target="scalar:lock_readings_right"${c.lock_readings_right ? ' checked' : ''}> 讀值靠右鎖定(緊湊模式)</label></div>
+        <div class="field"><label class="details-option"><input type="checkbox" data-editor-target="scalar:hide_engine_info"${c.hide_engine_info ? ' checked' : ''}> 隱藏規則引擎資訊(僅手動模式隱藏)</label></div>
         ${fieldControl('auto_master 開關(決定 3:使用者選取)', 'scalar:auto_master_switch', c.auto_master_switch, 'picker')}
       </div>
       <h3 style="margin:14px 0 4px">門檻實體(決定 2:引擎 number 或 input_number 並存)</h3>

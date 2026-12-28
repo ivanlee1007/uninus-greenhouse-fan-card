@@ -209,6 +209,37 @@ test('M3: D5 status row and fault note in global body', () => {
   assert.ok(html2.includes('結構故障 1 項'));
 });
 
+test('hide_engine_info: manual mode hides per-fan engine lines + D5 status', () => {
+  const hass = hassWith([...Object.values(engineStates().states), state('switch.auto', 'off')]); // manual
+  const hidden = buildCardMarkup(cleanConfig({ ...sampleConfig(), auto_master_switch: 'switch.auto', hide_engine_info: true }), hass);
+  assert.ok(!hidden.includes('<div class="engine-lines">'));  // element-level marker (CSS carries the bare class)
+  assert.ok(!hidden.includes('引擎驅動(D5)'));                 // D5 status row text
+  const shown = buildCardMarkup(cleanConfig({ ...sampleConfig(), auto_master_switch: 'switch.auto' }), hass);
+  assert.ok(shown.includes('<div class="engine-lines">'));    // baseline: same mode, option off
+  assert.ok(shown.includes('引擎驅動(D5)'));
+});
+
+test('hide_engine_info: auto mode still shows engine info (option inert in auto)', () => {
+  const hass = hassWith([...Object.values(engineStates().states), state('switch.auto', 'on')]); // auto
+  const html = buildCardMarkup(cleanConfig({ ...sampleConfig(), auto_master_switch: 'switch.auto', hide_engine_info: true }), hass);
+  assert.ok(html.includes('<div class="engine-lines">'));
+  assert.ok(html.includes('引擎驅動(D5)'));
+});
+
+test('hide_engine_info: manual + structural fault hides the global fault note', () => {
+  const faulted = hassWith([
+    ...Object.values(engineStates().states),
+    state('switch.auto', 'off'), // manual
+    state('binary_sensor.group_fault', 'on', { group_id: 'g1', faults: [{ kind: 'dangling' }] }),
+  ]);
+  const hidden = buildCardMarkup(cleanConfig({ ...sampleConfig(), auto_master_switch: 'switch.auto', hide_engine_info: true }), faulted);
+  assert.ok(!hidden.includes('<p class="fault-note">'));   // global structural note gated
+  const shown = buildCardMarkup(cleanConfig({ ...sampleConfig(), auto_master_switch: 'switch.auto' }), faulted);
+  assert.ok(shown.includes('結構故障 1 項'));               // baseline proves the gate
+  // The M5 fault banner / faulted tiles are deliberately NOT gated (safety info,
+  // user decision 2026-12-28) — their code path is unchanged by hide_engine_info.
+});
+
 test('v1.0.2: threshold gauges render for bound entities (no native sliders)', () => {
   const config = cleanConfig({ ...sampleConfig(), thresholds: {
     temperature_on: 'input_number.t_on', temperature_off: 'input_number.t_off',

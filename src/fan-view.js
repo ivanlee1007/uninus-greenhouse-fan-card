@@ -230,7 +230,7 @@ const thresholdGroup = (metric, name, unit, config) => {
     </section>`;
 };
 
-const globalStrip = (config, hass, thresholds, autoMode, expanded, engineStatus) => {
+const globalStrip = (config, hass, thresholds, autoMode, expanded, engineStatus, hideEngineInfo) => {
   const tOn = fmtLimit(thresholds.temperature_on);
   const tOff = fmtLimit(thresholds.temperature_off);
   const hOn = fmtLimit(thresholds.humidity_on);
@@ -241,10 +241,10 @@ const globalStrip = (config, hass, thresholds, autoMode, expanded, engineStatus)
   const switchMarkup = switchBound
     ? `<button class="mode-switch" data-control-mode="${autoMode ? 'manual' : 'auto'}" role="switch" aria-label="全域自動控制" aria-checked="${autoMode}" title="${autoMode ? '點擊切換為手動(需確認)' : '點擊切換為自動'}"><span>${autoMode ? '自動' : '手動'}</span><span class="switch-track" aria-hidden="true"></span></button>`
     : '';
-  const statusRow = engineStatus.hasSummaries
+  const statusRow = engineStatus.hasSummaries && !hideEngineInfo
     ? `<p class="engine-status">引擎驅動(D5):<strong>${engineStatus.actuationOn ? '開' : '關'}</strong> · 群組命中 <strong>${engineStatus.matched}/${engineStatus.enabledCount}</strong></p>`
     : '';
-  const faultNote = engineStatus.faultTotal > 0
+  const faultNote = engineStatus.faultTotal > 0 && !hideEngineInfo
     ? `<p class="fault-note">結構故障 ${engineStatus.faultTotal} 項 — 至規則引擎檢查懸空參照</p>`
     : '';
   // v1.0.2: threshold gauges (re-ported from v0.7.3) replace the M3 native
@@ -261,7 +261,7 @@ const globalStrip = (config, hass, thresholds, autoMode, expanded, engineStatus)
   return `<details class="global"${expanded ? ' open' : ''}><summary aria-label="全域溫濕度上下限,展開或收折"><span class="limits"><span class="limit-pair"><span>溫度 ↑／↓</span><b>${escape(tOn)} / ${escape(tOff)} °C</b></span><span class="limit-pair"><span>濕度 ↑／↓</span><b>${escape(hOn)} / ${escape(hOff)} %</b></span></span>${switchMarkup}</summary>${body}</details>`;
 };
 
-const fanTile = (item, index, hass, thresholds, autoMode, showDetails, engineBundle, fault, manualState) => {
+const fanTile = (item, index, hass, thresholds, autoMode, showDetails, engineBundle, fault, manualState, hideEngineInfo) => {
   const fan = hasEntity(hass, item.fan_entity) ? hass.states[item.fan_entity] : null;
   const fs = fanState(fan);
   const on = fs === 'on';
@@ -297,7 +297,7 @@ const fanTile = (item, index, hass, thresholds, autoMode, showDetails, engineBun
   // M3 engine trigger lines (plan M3: 成立規則、最後觸發、觸發次數、條件現值標籤)。
   // Rendered independently of show_device_details — this is the engine
   // integration, not legacy diagnostics.
-  const engineLines = engineBundle ? engineTileLines(engineBundle) : [];
+  const engineLines = !hideEngineInfo && engineBundle ? engineTileLines(engineBundle) : [];
   const engineMarkup = engineLines.length
     ? `<div class="engine-lines">${engineLines.map((line) => {
         const statusText = line.status === 'hit' ? '命中' : line.status === 'miss' ? '未命中' : '停用';
@@ -316,6 +316,12 @@ export const buildCardMarkup = (config, hass, options = {}) => {
   // No switch bound = display-only group; treat as auto for reading styling
   // (legacy contract: threshold styling only while the group runs automatic).
   const autoMode = !config.auto_master_switch || switchState === 'on';
+  // hide_engine_info (user decision 2026-12-28): hide the rule-engine info
+  // (per-fan trigger lines + condition chips, the D5 status row, the structural
+  // -fault note) only while the group runs MANUAL (auto_master off). Auto mode
+  // always shows it - the engine is driving then, so the info is actionable.
+  // The M5 fault banner / faulted tiles are safety info and stay regardless.
+  const hideEngineInfo = !!config.hide_engine_info && !autoMode;
   const items = Array.isArray(config.items) ? config.items : [];
   const count = items.filter((item) => hass?.states?.[item.fan_entity]?.state === 'on').length;
   const sub = subtitle(config, hass);
@@ -366,12 +372,12 @@ export const buildCardMarkup = (config, hass, options = {}) => {
     : switchState === 'off' ? 'act' : switchState === 'on' ? 'auto' : 'unknown';
   const faultByFan = {};
   for (const f of faults.fanFaults || []) if (!faultByFan[f.fan]) faultByFan[f.fan] = f;
-  const tiles = items.map((item, index) => fanTile(item, index, hass, thresholds, autoMode, config.show_device_details, match.fans[item.fan_entity], faultByFan[item.fan_entity] || null, manualState)).join('')
+  const tiles = items.map((item, index) => fanTile(item, index, hass, thresholds, autoMode, config.show_device_details, match.fans[item.fan_entity], faultByFan[item.fan_entity] || null, manualState, hideEngineInfo)).join('')
     || '<p>尚未設定風扇子卡。</p>';
   // M3: turning the group auto_master OFF requires in-card confirmation
   // (rollup-causal precedent) — the bar lives in a stable patch region.
   const confirmBar = options.confirmOff
     ? `<div class="confirm-bar" role="alert">關閉自動控制?引擎將只記錄、不驅動風扇。<div class="confirm-actions"><button data-confirm="off">確認關閉</button><button data-confirm="cancel">取消</button></div></div>`
     : '';
-  return STYLES + `<section class="${cardClass}"><div class="fault-slot">${faultInner}</div><header class="header"><div><div class="brand">UNiNUS / GREENHOUSE</div><h2>${escape(config.title)}</h2>${sub ? `<p class="sub">${escape(sub)}</p>` : ''}</div><span class="summary">● ${count} / ${items.length} 臺開啟</span></header><div class="workspace">${stripVisible ? globalStrip(config, hass, thresholds, autoMode, !!options.expanded, engineStatus) : ''}<div class="confirm-slot">${confirmBar}</div><div class="fans">${tiles}</div></div><p class="card-note">動畫依開關回報</p></section>`;
+  return STYLES + `<section class="${cardClass}"><div class="fault-slot">${faultInner}</div><header class="header"><div><div class="brand">UNiNUS / GREENHOUSE</div><h2>${escape(config.title)}</h2>${sub ? `<p class="sub">${escape(sub)}</p>` : ''}</div><span class="summary">● ${count} / ${items.length} 臺開啟</span></header><div class="workspace">${stripVisible ? globalStrip(config, hass, thresholds, autoMode, !!options.expanded, engineStatus, hideEngineInfo) : ''}<div class="confirm-slot">${confirmBar}</div><div class="fans">${tiles}</div></div><p class="card-note">動畫依開關回報</p></section>`;
 };

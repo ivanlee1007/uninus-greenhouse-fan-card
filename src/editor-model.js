@@ -10,7 +10,7 @@ import { cleanConfig } from './fan-model.js';
 export const SCALAR_FIELDS = Object.freeze([
   'title', 'subtitle_mode', 'subtitle_text', 'subtitle_entity', 'subtitle_attribute',
   'subtitle_unit', 'layout', 'readings_layout', 'theme',
-  'show_device_details', 'lock_readings_right', 'auto_master_switch',
+  'show_device_details', 'lock_readings_right', 'hide_engine_info', 'auto_master_switch',
 ]);
 
 export const THRESHOLD_FIELDS = Object.freeze(['temperature_on', 'temperature_off', 'humidity_on', 'humidity_off']);

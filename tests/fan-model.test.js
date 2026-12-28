@@ -19,9 +19,16 @@ test('cleanConfig applies defaults', () => {
   assert.equal(c.subtitle_text, '各區獨立感測 · 同群組共用門檻');
   assert.equal(c.show_device_details, true);
   assert.equal(c.lock_readings_right, false);
+  assert.equal(c.hide_engine_info, false);
   assert.deepEqual(c.items, []);
   assert.equal(c.thresholds.temperature_on, '');
   assert.equal(c.auto_master_switch, '');
+});
+
+test('cleanConfig preserves hide_engine_info (strict boolean)', () => {
+  assert.equal(cleanConfig({ hide_engine_info: true }).hide_engine_info, true);
+  assert.equal(cleanConfig({ hide_engine_info: false }).hide_engine_info, false);
+  assert.equal(cleanConfig({ hide_engine_info: 'yes' }).hide_engine_info, false);
 });
 
 test('cleanConfig normalizes items and drops invalid entity patterns', () => {

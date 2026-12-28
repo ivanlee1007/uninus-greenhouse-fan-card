@@ -21,6 +21,14 @@ test('scalar field changes round-trip through cleanConfig', () => {
   assert.equal(bad.layout, 'auto'); // enum normalized by cleanConfig
 });
 
+test('scalar hide_engine_info round-trips through cleanConfig', () => {
+  const on = applyEditorChange(base(), { kind: 'scalar', field: 'hide_engine_info' }, true);
+  assert.equal(on.hide_engine_info, true);
+  assert.equal(cleanConfig(on).hide_engine_info, true);
+  const off = applyEditorChange(on, { kind: 'scalar', field: 'hide_engine_info' }, false);
+  assert.equal(off.hide_engine_info, false);
+});
+
 test('scalar field allowlist rejects unknown fields', () => {
   const next = applyEditorChange(base(), { kind: 'scalar', field: 'evil' }, 'x');
   assert.equal(next.evil, undefined);

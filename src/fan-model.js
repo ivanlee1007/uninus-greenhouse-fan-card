@@ -63,6 +63,7 @@ export const cleanConfig = (value) => {
     theme: v.theme === 'light' ? 'light' : 'dark',
     show_device_details: bool(v.show_device_details, true),
     lock_readings_right: bool(v.lock_readings_right, false),
+    hide_engine_info: bool(v.hide_engine_info, false),
     items: Array.isArray(v.items) ? v.items.map(cleanItem) : [],
     thresholds: Object.fromEntries(THRESHOLD_KEYS.map((key) => [key, entityId(thresholds[key], THRESHOLD_RE)])),
     auto_master_switch: entityId(v.auto_master_switch, SWITCH_RE),
