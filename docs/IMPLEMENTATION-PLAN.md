@@ -122,9 +122,9 @@
 ### M6 發布與部署
 
 - 發布閘(節點測試、瀏覽器閘、zh-Hant 掃描閘、版本契約、發布收據)——**完成**:v1.0.0 已發布(GitHub release + tag),收據 `docs/verification/release-v1.0.0.md`。
-- 測試執行個體部署(Marketplace)——待執行(下一操作階段;.223)。
-- 實機驗證(iframe 框架、狀態還原往返驗證)——待執行。
-- 舊整合退役決定加綁定稽核(決定 5)——待執行(需使用者參與;切換/退役依 `docs/MIGRATION.zh-hant.md` 步驟,含觀察期)。
+- 測試執行個體部署(Marketplace)——**完成**(2026-12-28):新 repo 加入 .223 Marketplace(plugin category,id `1514909398`)、安裝 v1.0.0、資源註冊 `?v=1514909398-v1.0.0`、服務位元組 sha256 與 git blob 完全一致(`998c7ffe…`)。
+- 實機驗證(iframe 框架、狀態還原往返驗證)——**完成**:iframe 隔離框架接 live hass,卡片渲染(live 讀值 18.8°C/64.9%、tile running、門檻條)、按鈕門控(開關未綁→啟用)、寫入路徑攔截驗證(門檻滑桿→`input_number.set_value`、手動按鈕→`switch.turn_on`,正確實體+值);零殘留(框架移除、helper 基線、wifi_ap 未動)。
+- 舊整合退役決定加綁定稽核(決定 5)——**稽核完成**(2026-12-28):.223 三個舊 entry(循環扇/Greenhouse fans/極限測試)全部未實際驅動設備(2 個 fan_unavailable、1 個 unbound、1 個空綁定),屬惰性測試殘留;舊整合會把自己門檻 helper 釘回 policy 值(新卡片須綁引擎門檻,決定 #2)。**退役決定待使用者**;切換/退役依 `docs/MIGRATION.zh-hant.md` 步驟,含觀察期。
 
 ## 五、測試與驗證策略
 
