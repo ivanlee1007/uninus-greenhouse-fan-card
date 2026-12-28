@@ -23,6 +23,8 @@
   <button data-scene="normal" class="on">正常(兩扇、門檻配色)</button>
   <button data-scene="manual">手動模式(開關=關)</button>
   <button data-scene="fault">故障(未知+感測缺值)</button>
+  <button data-scene="noengine">無引擎(純顯示)</button>
+  <button data-scene="gfault">結構故障(故障感測器=開)</button>
 </div>
 <h2 class="section">卡片</h2>
 <div id="stage"></div>
@@ -39,7 +41,7 @@
   const humAttrs = { unit_of_measurement: '%', device_class: 'humidity' };
 
   // 引擎感測器 fixtures(指紋比對用;屬性形狀沿引擎 sensor.py 契約)
-  const engineSensors = [
+  const engineSensors = (faultOn) => [
     st('sensor.rule_north_on', 'match', {
       friendly_name: '北區高溫開啟', rule_id: 'r1', group_id: 'g1', group: '溫室風扇群組',
       actions: [{ kind: 'device_turn_on', target: 'fan.north', service: null, event_type: null, data: null, delay_after: null, on_failure: null }],
@@ -61,33 +63,28 @@
       recent: [{ group: '溫室風扇群組', rule: '北區高溫開啟', ts: Math.floor(Date.now() / 1000) - 120 }],
       record_count: 7, actuation_enabled: true, semantics: {},
     }),
-    st('binary_sensor.group_fault', 'off', { group_id: 'g1', faults: [] }),
+    st('binary_sensor.group_fault', faultOn ? 'on' : 'off', {
+      group_id: 'g1', faults: faultOn ? [{ kind: 'dangling', ref: 'sensor.gone' }] : [],
+    }),
+  ];
+
+  const fanStates = (southState) => [
+    st('fan.north', 'on'), st('fan.south', southState),
+    st('sensor.north_t', '29.6', tempAttrs), st('sensor.north_h', '70', humAttrs),
+    st('sensor.south_t', '24.0', tempAttrs), st('sensor.south_h', '95.0', humAttrs),
+    st('input_number.t_on', '29', { min: 20, max: 35, step: 0.5 }),
+    st('input_number.t_off', '25', { min: 20, max: 35, step: 0.5 }),
+    st('input_number.h_on', '93.4', { min: 50, max: 100, step: 0.5 }),
+    st('input_number.h_off', '81', { min: 50, max: 100, step: 0.5 }),
+    st('switch.auto', 'on'),
   ];
 
   const scenes = {
-    normal: [
-      st('fan.north', 'on'), st('fan.south', 'off'),
-      st('sensor.north_t', '29.6', tempAttrs), st('sensor.north_h', '70', humAttrs),
-      st('sensor.south_t', '24.0', tempAttrs), st('sensor.south_h', '95.0', humAttrs),
-      st('input_number.t_on', '29', {}), st('input_number.t_off', '25', {}),
-      st('input_number.h_on', '93.4', {}), st('input_number.h_off', '81', {}),
-      st('switch.auto', 'on'),
-    ],
-    manual: [
-      st('fan.north', 'on'), st('fan.south', 'off'),
-      st('sensor.north_t', '29.6', tempAttrs), st('sensor.north_h', '70', humAttrs),
-      st('sensor.south_t', '24.0', tempAttrs), st('sensor.south_h', '95.0', humAttrs),
-      st('input_number.t_on', '29', {}), st('input_number.t_off', '25', {}),
-      st('input_number.h_on', '93.4', {}), st('input_number.h_off', '81', {}),
-      st('switch.auto', 'off'),
-    ],
-    fault: [
-      st('fan.north', 'on'), st('fan.south', 'unavailable'),
-      st('sensor.north_t', '29.6', tempAttrs), st('sensor.north_h', '70', humAttrs),
-      st('input_number.t_on', '29', {}), st('input_number.t_off', '25', {}),
-      st('input_number.h_on', '93.4', {}), st('input_number.h_off', '81', {}),
-      st('switch.auto', 'on'),
-    ],
+    normal: { states: fanStates('off'), engine: true },
+    manual: { states: fanStates('off').map((s) => (s.entity_id === 'switch.auto' ? st('switch.auto', 'off', {}) : s)), engine: true },
+    fault: { states: fanStates('unavailable').map((s) => (s.entity_id === 'sensor.south_t' || s.entity_id === 'sensor.south_h' ? st(s.entity_id, 'unavailable', s.attributes) : s)), engine: true },
+    noengine: { states: fanStates('off').filter((s) => !s.entity_id.startsWith('sensor.rule') && !s.entity_id.startsWith('sensor.group') && !s.entity_id.startsWith('sensor.engine') && !s.entity_id.startsWith('binary_sensor.')), engine: false },
+    gfault: { states: fanStates('off'), engine: true, faultOn: true },
   };
 
   let config = {
@@ -117,9 +114,12 @@
   editorStage.appendChild(editor);
 
   let currentScene = 'normal';
+  window.__serviceCalls = [];
   const applyHass = () => {
-    const states = Object.fromEntries([...scenes[currentScene], ...engineSensors].map((s) => [s.entity_id, s]));
-    const hass = { states, callService: () => {} };
+    const scene = scenes[currentScene];
+    const all = scene.engine ? [...scene.states, ...engineSensors(!!scene.faultOn)] : scene.states;
+    const states = Object.fromEntries(all.map((s) => [s.entity_id, s]));
+    const hass = { states, callService: (domain, service, data) => window.__serviceCalls.push({ domain, service, data }) };
     card.hass = hass;
     editor.hass = hass;
   };

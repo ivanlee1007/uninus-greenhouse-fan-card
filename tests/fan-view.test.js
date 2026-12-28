@@ -157,3 +157,88 @@ test('fmtLimit formats finite values only', () => {
   assert.equal(fmtLimit(25.44), '25.4');
   assert.equal(fmtLimit(NaN), '—');
 });
+
+// --- M3: engine layer in markup -------------------------------------------
+
+const engineStates = () => hassWith([
+  state('fan.north', 'on'), state('fan.south', 'off'),
+  state('sensor.north_t', '29.6', tempAttrs), state('sensor.north_h', '70', humAttrs),
+  state('sensor.south_t', '24.0', tempAttrs), state('sensor.south_h', '95.0', humAttrs),
+  state('input_number.t_on', '29', { min: 20, max: 35, step: 0.5 }),
+  state('input_number.t_off', '25', { min: 20, max: 35, step: 0.5 }),
+  state('input_number.h_on', '93.4', { min: 50, max: 100, step: 0.5 }),
+  state('input_number.h_off', '81', { min: 50, max: 100, step: 0.5 }),
+  state('switch.auto', 'on'),
+  state('sensor.rule_north', 'match', {
+    friendly_name: '北區高溫開啟', group_id: 'g1',
+    actions: [{ kind: 'device_turn_on', target: 'fan.north' }],
+    conditions: [{ kind: 'compare', sensor: 'sensor.north_t', op: 'gt', resolved: 29, current: 29.6, matched: true }],
+    last_fired: 1797760761.8, fired_count: 5, actuation_enabled: true,
+  }),
+  state('sensor.group_summary', '1/2', {
+    group_id: 'g1', matched: 1, enabled_count: 2, enabled: true, rules: [],
+    auto_master: true, actuation_enabled: true, semantics: {},
+  }),
+  state('sensor.engine_feed', 'x', { recent: [], record_count: 0, actuation_enabled: true, semantics: {} }),
+  state('binary_sensor.group_fault', 'off', { group_id: 'g1', faults: [] }),
+]);
+
+test('M3: engine lines render per tile with status and chips', () => {
+  const html = buildCardMarkup(sampleConfig(), engineStates());
+  assert.ok(html.includes('engine-lines'));
+  assert.match(html, /eng-dot hit/);
+  assert.ok(html.includes('北區高溫開啟 命中'));
+  assert.ok(html.includes('· 5 次'));
+  assert.match(html, /&gt; 29 · 最近評估 29\.6/); // condition chip on matched rule (escaped)
+  // south fan has no engine rules -> no engine-lines block on its tile
+  const tiles = html.split('<article class="fan-item');
+  assert.equal(tiles.length, 3);
+  assert.ok(!tiles[2].includes('engine-lines'));
+});
+
+test('M3: D5 status row and fault note in global body', () => {
+  const html = buildCardMarkup(sampleConfig(), engineStates());
+  assert.ok(html.includes('引擎驅動(D5):<strong>開</strong>'));
+  assert.ok(html.includes('群組命中 <strong>1/2</strong>'));
+  assert.ok(!html.includes('<p class="fault-note">')); // bare class name lives in CSS
+  // fault sensor ON -> note with count
+  const faulted = hassWith([...Object.values(engineStates().states), state('binary_sensor.group_fault', 'on', { group_id: 'g1', faults: [{ kind: 'dangling' }] })]);
+  const html2 = buildCardMarkup(sampleConfig(), faulted);
+  assert.ok(html2.includes('結構故障 1 項'));
+});
+
+test('M3: threshold sliders render for bound entities with bounds', () => {
+  const config = cleanConfig({ ...sampleConfig(), thresholds: {
+    temperature_on: 'input_number.t_on', temperature_off: 'input_number.t_off',
+    humidity_on: 'input_number.h_on', humidity_off: 'input_number.h_off',
+  } });
+  const html = buildCardMarkup(config, engineStates());
+  assert.match(html, /data-threshold="temperature_on" min="20" max="35" step="0.5" value="29"/);
+  assert.match(html, /data-threshold="humidity_off" min="50" max="100" step="0.5" value="81"/);
+  // unbound threshold -> no slider, dash value
+  const partial = cleanConfig({ ...sampleConfig(), thresholds: { temperature_on: 'input_number.t_on' } });
+  const html2 = buildCardMarkup(partial, engineStates());
+  assert.ok(!html2.includes('data-threshold="humidity_on"'));
+  assert.ok(html2.includes('未綁定'));
+});
+
+test('M3: confirm bar renders only when requested', () => {
+  const plain = buildCardMarkup(sampleConfig(), engineStates());
+  assert.ok(plain.includes('<div class="confirm-slot"></div>'));
+  assert.ok(!plain.includes('<div class="confirm-bar"')); // bare class name lives in CSS
+  const asked = buildCardMarkup(sampleConfig(), engineStates(), { confirmOff: true });
+  assert.ok(asked.includes('關閉自動控制?引擎將只記錄、不驅動風扇。'));
+  assert.ok(asked.includes('data-confirm="off"'));
+  assert.ok(asked.includes('data-confirm="cancel"'));
+});
+
+test('M3: no engine -> pure display, switch enabled when bound', () => {
+  const html = buildCardMarkup(sampleConfig(), sampleHass());
+  assert.ok(!html.includes('<div class="engine-lines">'));
+  assert.ok(!html.includes('<p class="engine-status">'));
+  // mode switch is live in M3 (no disabled attr) when a switch is bound
+  const config = cleanConfig({ ...sampleConfig(), auto_master_switch: 'switch.auto' });
+  const html2 = buildCardMarkup(config, engineStates());
+  assert.match(html2, /class="mode-switch"[^>]*aria-checked="true"/);
+  assert.ok(!html2.includes('mode-switch" data-control-mode="manual" role="switch" aria-label="全域自動控制" aria-checked="true" disabled'));
+});

@@ -10,7 +10,7 @@
 // and pointer capture survive state polling. First render installs the full
 // markup; later renders patch the stable regions only.
 
-import { cleanConfig } from './fan-model.js';
+import { cleanConfig, readNumberEntity, switchService, thresholdService } from './fan-model.js';
 import { buildCardMarkup } from './fan-view.js';
 import { UninusGreenhouseFanCardEditor } from './fan-editor.js';
 
@@ -43,7 +43,7 @@ const patchLive = (target, next) => {
   for (const old of original) if (!used.has(old) && old.parentNode === target) old.remove();
 };
 
-const PATCH_REGIONS = ['.header', '.global summary', '.fans', '.card-note'];
+const PATCH_REGIONS = ['.header', '.global summary', '.global-body', '.fans', '.confirm-slot', '.card-note'];
 
 export class UninusGreenhouseFanCard extends HTMLElement {
   static get buildVersion() {
@@ -69,6 +69,10 @@ export class UninusGreenhouseFanCard extends HTMLElement {
     const next = cleanConfig(value);
     if (this.config && JSON.stringify(this.config) === JSON.stringify(next)) return;
     this.config = next;
+    // Config changes can restructure the card (strip appears/disappears,
+    // items added/removed) — force a full install instead of region patching.
+    this._fullRender = true;
+    this._confirmOff = false;
     this.render();
   }
 
@@ -85,6 +89,22 @@ export class UninusGreenhouseFanCard extends HTMLElement {
     if (!this._wired) {
       this._wired = true;
       this.shadowRoot.addEventListener('click', (e) => {
+        // M3: mode switch — turning OFF asks for in-card confirmation first.
+        // preventDefault keeps the click from also toggling <details>.
+        const sw = e.target.closest?.('button.mode-switch');
+        if (sw && !sw.disabled) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.handleModeSwitch();
+          return;
+        }
+        const cf = e.target.closest?.('button[data-confirm]');
+        if (cf) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.handleConfirm(cf.getAttribute('data-confirm'));
+          return;
+        }
         const more = e.target.closest?.('[data-more-info]');
         if (more) {
           e.preventDefault();
@@ -92,12 +112,50 @@ export class UninusGreenhouseFanCard extends HTMLElement {
           this.openMoreInfo(more.getAttribute('data-more-info'));
         }
       });
+      // M3: threshold sliders commit on change (drag-end), never on input.
+      this.shadowRoot.addEventListener('change', (e) => this.handleChange(e));
       // toggle does not bubble — capture phase on the shadow root.
       this.shadowRoot.addEventListener('toggle', (e) => {
         if (e.target?.matches?.('details.global')) this._expanded = !!e.target.open;
       }, true);
     }
     this.render();
+  }
+
+  // --- M3 write paths (native services only — plan §3.2) -----------------
+
+  handleModeSwitch() {
+    const entityId = this.config?.auto_master_switch;
+    const currentlyOn = this._hass?.states?.[entityId]?.state === 'on';
+    if (currentlyOn) {
+      // Turning auto OFF disarms engine actuation — confirm first
+      // (rollup-causal precedent).
+      this._confirmOff = true;
+      this.render();
+      return;
+    }
+    const svc = switchService(entityId, true);
+    if (svc) this._hass?.callService?.(svc.domain, svc.service, { entity_id: svc.entity_id });
+  }
+
+  handleConfirm(action) {
+    if (action === 'off') {
+      const svc = switchService(this.config?.auto_master_switch, false);
+      if (svc) this._hass?.callService?.(svc.domain, svc.service, { entity_id: svc.entity_id });
+    }
+    this._confirmOff = false;
+    this.render();
+  }
+
+  handleChange(e) {
+    const slider = e.target.closest?.('input[type=range][data-threshold]');
+    if (!slider) return;
+    const key = slider.getAttribute('data-threshold');
+    const svc = thresholdService(this.config?.thresholds?.[key]);
+    if (!svc) return;
+    const value = Number(slider.value);
+    if (!Number.isFinite(value)) return;
+    this._hass?.callService?.(svc.domain, svc.service, { entity_id: svc.entity_id, value });
   }
 
   openMoreInfo(entityId) {
@@ -108,9 +166,11 @@ export class UninusGreenhouseFanCard extends HTMLElement {
   render() {
     if (!this.config) return;
     this.setAttribute('data-theme', this.config.theme);
-    const html = buildCardMarkup(this.config, this._hass, { expanded: this._expanded });
+    const html = buildCardMarkup(this.config, this._hass, { expanded: this._expanded, confirmOff: this._confirmOff });
     const existing = this.shadowRoot.querySelector('.card');
-    const canPatch = !!existing && typeof document !== 'undefined' && typeof document.createElement === 'function';
+    const canPatch = !!existing && !this._fullRender
+      && typeof document !== 'undefined' && typeof document.createElement === 'function';
+    this._fullRender = false;
     if (canPatch) {
       const next = document.createElement('template');
       next.innerHTML = html;
@@ -120,6 +180,14 @@ export class UninusGreenhouseFanCard extends HTMLElement {
         const old = this.shadowRoot.querySelector(selector);
         const fresh = next.content.querySelector(selector);
         if (old && fresh) patchLive(old, fresh);
+      }
+      // Range inputs: sync the live property from entity state unless the
+      // slider is focused (mid-drag) — attribute-only updates never move a
+      // dirty input, so external edits would otherwise land stale.
+      for (const slider of this.shadowRoot.querySelectorAll('input[type=range][data-threshold]')) {
+        if (this.shadowRoot.activeElement === slider) continue;
+        const value = readNumberEntity(this._hass?.states?.[this.config.thresholds?.[slider.getAttribute('data-threshold')]]);
+        if (Number.isFinite(value)) slider.value = String(value);
       }
     } else {
       this.shadowRoot.innerHTML = html;

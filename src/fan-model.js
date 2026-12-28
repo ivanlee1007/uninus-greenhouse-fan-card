@@ -168,3 +168,41 @@ export const tileDiagnostics = (item, hass) => {
   }
   return '手動裝置 · 無自動感測';
 };
+
+// --- Native write mapping (plan §3.2: every write goes through a plain HA
+// service — never an engine backend command). Returns null for entities the
+// card must not write; callers treat null as "refuse silently".
+
+// Threshold entities live on `number` (engine-exported) or `input_number`
+// (user helper) — decision #2 treats both as one readable/writable value.
+export const thresholdService = (entityId) => {
+  if (typeof entityId !== 'string') return null;
+  if (entityId.startsWith('number.')) return { domain: 'number', service: 'set_value', entity_id: entityId };
+  if (entityId.startsWith('input_number.')) return { domain: 'input_number', service: 'set_value', entity_id: entityId };
+  return null;
+};
+
+export const switchService = (entityId, on) => {
+  if (typeof entityId !== 'string' || !entityId.startsWith('switch.')) return null;
+  return { domain: 'switch', service: on ? 'turn_on' : 'turn_off', entity_id: entityId };
+};
+
+export const fanService = (entityId, on) => {
+  if (typeof entityId !== 'string') return null;
+  if (entityId.startsWith('fan.')) return { domain: 'fan', service: on ? 'turn_on' : 'turn_off', entity_id: entityId };
+  if (entityId.startsWith('switch.')) return { domain: 'switch', service: on ? 'turn_on' : 'turn_off', entity_id: entityId };
+  return null;
+};
+
+// Range bounds for a numeric entity, fail-safe defaults when attributes lie.
+export const numberBounds = (stateObj) => {
+  const a = (stateObj && stateObj.attributes) || {};
+  const min = Number(a.min);
+  const max = Number(a.max);
+  const step = Number(a.step);
+  return {
+    min: Number.isFinite(min) ? min : 0,
+    max: Number.isFinite(max) && max > (Number.isFinite(min) ? min : 0) ? max : 100,
+    step: Number.isFinite(step) && step > 0 ? step : 0.1,
+  };
+};

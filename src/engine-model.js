@@ -143,3 +143,57 @@ export const engineConditionChips = (snaps, label) => {
   }
   return out;
 };
+
+// Per-fan engine trigger lines for the tile (plan M3: 成立規則、最後觸發、
+// 觸發次數、條件現值標籤). Condition chips ride along for matched rules only.
+export const engineTileLines = (bundle) => {
+  const lines = [];
+  for (const r of bundle?.results || []) {
+    const a = (r && r.a) || {};
+    const name = typeof a.friendly_name === 'string' && a.friendly_name.trim() ? a.friendly_name : (r?.id || '');
+    lines.push({
+      id: r?.id || '',
+      name,
+      status: r?.st === 'match' ? 'hit' : r?.st === 'no_match' ? 'miss' : 'off',
+      last: fmtEpochTime(a.last_fired),
+      count: Number.isFinite(a.fired_count) ? a.fired_count : 0,
+      chips: r?.st === 'match' ? engineConditionChips(a.conditions) : [],
+    });
+  }
+  return lines;
+};
+
+// Aggregated group status for the global strip (plan M3: D5/auto_master 狀態
+// 顯示、故障顯示). Aggregation is conservative: D5/auto_master count as ON
+// only when EVERY linked summary reports ON; fault count sums linked fault
+// sensors that are actually ON.
+export const engineGroupStatus = (match) => {
+  const summaries = [];
+  const faults = [];
+  const seenGroup = new Set();
+  for (const fanId of Object.keys(match?.fans || {})) {
+    const bundle = match.fans[fanId];
+    for (const s of bundle.summaries || []) {
+      const gid = s.a?.group_id;
+      if (gid && seenGroup.has(gid)) continue;
+      if (gid) seenGroup.add(gid);
+      summaries.push(s);
+    }
+    for (const f of bundle.faults || []) {
+      const gid = f.a?.group_id;
+      if (gid && seenGroup.has('fault:' + gid)) continue;
+      if (gid) seenGroup.add('fault:' + gid);
+      faults.push(f);
+    }
+  }
+  const onCount = (key) => summaries.filter((s) => s.a?.[key] === true).length;
+  const faultTotal = faults.reduce((sum, f) => sum + (f.st === 'on' ? (Array.isArray(f.a?.faults) ? f.a.faults.length : 1) : 0), 0);
+  return {
+    hasSummaries: summaries.length > 0,
+    actuationOn: summaries.length > 0 && onCount('actuation_enabled') === summaries.length,
+    autoMasterOn: summaries.length > 0 && onCount('auto_master') === summaries.length,
+    matched: summaries.reduce((sum, s) => sum + (Number.isFinite(s.a?.matched) ? s.a.matched : 0), 0),
+    enabledCount: summaries.reduce((sum, s) => sum + (Number.isFinite(s.a?.enabled_count) ? s.a.enabled_count : 0), 0),
+    faultTotal,
+  };
+};

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  actionTargetsFan, detectEngine, engineConditionChips, fmtEpochTime, matchEngineToItems,
+  actionTargetsFan, detectEngine, engineConditionChips, engineGroupStatus,
+  engineTileLines, fmtEpochTime, matchEngineToItems,
 } from '../src/engine-model.js';
 
 const state = (id, s, attributes = {}) => ({ entity_id: id, state: String(s), attributes });
@@ -14,15 +15,15 @@ const ruleResult = (id, group, fan, matched = true) => state(id, matched ? 'matc
   conditions: [{ kind: 'compare', sensor: 'sensor.t', op: 'gt', resolved: 29, current: 30.2, matched: true }],
   last_fired: 1797760761.8, fired_count: 5, actuation_enabled: false,
 });
-const groupSummary = (id, group) => state(id, '1/2', {
+const groupSummary = (id, group, autoMaster = true, actuation = false) => state(id, '1/2', {
   group_id: group, matched: 1, enabled_count: 2, enabled: true,
   rules: [{ id: 'r1', name: '規則一', enabled: true, matched: true }],
-  auto_master: true, actuation_enabled: false, semantics: {},
+  auto_master: autoMaster, actuation_enabled: actuation, semantics: {},
 });
 const feedSensor = (id) => state(id, '群組·規則', {
   recent: [{ group: 'g', rule: 'r', ts: 1797760761.8 }], record_count: 3, actuation_enabled: false, semantics: {},
 });
-const faultSensor = (id, group) => state(id, 'off', { group_id: group, faults: [] });
+const faultSensor = (id, group, on = false, faults = []) => state(id, on ? 'on' : 'off', { group_id: group, faults });
 
 test('detectEngine fingerprints all five sensor shapes', () => {
   const engine = detectEngine(hassWith([
@@ -97,4 +98,79 @@ test('fmtEpochTime formats epoch seconds as HH:MM', () => {
   assert.equal(fmtEpochTime(null), '');
   assert.equal(fmtEpochTime(''), '');
   assert.equal(fmtEpochTime('abc'), '');
+});
+
+test('engineTileLines maps result sensors to display lines', () => {
+  const engine = detectEngine(hassWith([
+    ruleResult('sensor.rule_a', 'g1', 'fan.north'),
+    state('sensor.rule_b', 'disabled', {
+      friendly_name: '停用規則', group_id: 'g1',
+      actions: [{ kind: 'device_turn_on', target: 'fan.north' }],
+      conditions: [], last_fired: null, fired_count: 0, actuation_enabled: true,
+    }),
+    state('sensor.rule_c', 'no_match', {
+      group_id: 'g1',
+      actions: [{ kind: 'device_turn_off', target: 'fan.north' }],
+      conditions: [{ kind: 'compare', sensor: 'sensor.t', op: 'lt', resolved: 25, current: 26, matched: false }],
+      last_fired: null, fired_count: 2, actuation_enabled: true,
+    }),
+  ]).states);
+  const match = matchEngineToItems(engine, [{ fan_entity: 'fan.north' }]);
+  const lines = engineTileLines(match.fans['fan.north']);
+  assert.equal(lines.length, 3);
+  assert.equal(lines[0].status, 'hit');
+  assert.equal(lines[0].name, 'sensor.rule_a'); // no friendly_name -> id fallback
+  assert.equal(lines[0].count, 5);
+  assert.equal(lines[0].chips.length, 1); // matched rule carries condition chips
+  assert.equal(lines[1].status, 'off');
+  assert.equal(lines[1].name, '停用規則');
+  assert.equal(lines[1].chips.length, 0);
+  assert.equal(lines[2].status, 'miss');
+  assert.equal(lines[2].count, 2);
+  assert.equal(lines[2].chips.length, 0); // unmatched rule: no chips
+  assert.deepEqual(engineTileLines(null), []);
+  assert.deepEqual(engineTileLines({}), []);
+});
+
+test('engineGroupStatus aggregates D5/auto_master/faults conservatively', () => {
+  // summaries/faults only attach through results whose actions target the
+  // card's fan — fixtures need a linking result per group (decision #4).
+  const resultFor = (id, group) => state(id, 'match', {
+    friendly_name: id, group_id: group,
+    actions: [{ kind: 'device_turn_on', target: 'fan.north' }],
+    conditions: [], last_fired: null, fired_count: 0, actuation_enabled: true,
+  });
+  const build = (results, summaries, faults) => {
+    const engine = detectEngine(hassWith([...results, ...summaries, ...faults]).states);
+    return matchEngineToItems(engine, [{ fan_entity: 'fan.north' }]);
+  };
+  // no summaries -> no status
+  const none = engineGroupStatus(build([], [], []));
+  assert.equal(none.hasSummaries, false);
+  assert.equal(none.actuationOn, false);
+  // all-on summaries -> D5 on
+  const on = engineGroupStatus(build([resultFor('sensor.r1', 'g1')], [groupSummary('sensor.g1', 'g1', true, true)], []));
+  assert.equal(on.hasSummaries, true);
+  assert.equal(on.actuationOn, true);
+  assert.equal(on.autoMasterOn, true);
+  assert.equal(on.matched, 1);
+  assert.equal(on.enabledCount, 2);
+  // mixed actuation -> conservative OFF
+  const mixed = engineGroupStatus(build([
+    resultFor('sensor.r1', 'g1'), resultFor('sensor.r2', 'g2'),
+  ], [
+    groupSummary('sensor.g1', 'g1', true, true),
+    groupSummary('sensor.g2', 'g2', true, false),
+  ], []));
+  assert.equal(mixed.actuationOn, false);
+  assert.equal(mixed.enabledCount, 4);
+  // fault sensors: only ON sensors count, summing their fault lists
+  const faulted = engineGroupStatus(build([resultFor('sensor.r1', 'g1')], [groupSummary('sensor.g1', 'g1')], [
+    faultSensor('binary_sensor.f1', 'g1', true, [{ kind: 'dangling' }, { kind: 'dangling' }]),
+  ]));
+  assert.equal(faulted.faultTotal, 2);
+  const clean = engineGroupStatus(build([resultFor('sensor.r1', 'g1')], [groupSummary('sensor.g1', 'g1')], [
+    faultSensor('binary_sensor.f1', 'g1', false, []),
+  ]));
+  assert.equal(clean.faultTotal, 0);
 });

@@ -20,9 +20,10 @@
 //     已開啟/已關閉/未知, reading labels 目前溫度/目前濕度, summary 臺開啟.
 
 import {
-  THRESHOLD_KEYS, escape, fanState, fmtReading, readSensor,
+  THRESHOLD_KEYS, escape, fanState, fmtReading, numberBounds, readNumberEntity, readSensor,
   subtitle, thresholdClass, thresholdViews, tileDiagnostics,
 } from './fan-model.js';
+import { detectEngine, engineGroupStatus, engineTileLines, matchEngineToItems } from './engine-model.js';
 
 // Display CSS ported verbatim from the legacy card minus: gauge/threshold-demo
 // (M3), editor (M2), mode-row + resume button (decision #10 / M5 semantics),
@@ -32,7 +33,7 @@ export const STYLES = `<style>
     :host([data-theme="light"]){--bg:#edf2ef;--surface:#fff;--inner:#e6eee9;--text:#21312e;--muted:#4f605b;--border:#c6d3cb;--accent:#155f55;--good:#16633d;--danger:#a83220}
     *{box-sizing:border-box}button{font:inherit;color:var(--text);background:var(--inner);border:1px solid var(--border);border-radius:8px;min-height:44px;padding:7px 11px;cursor:pointer;font-weight:650}button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}h2,h3,p{margin:0}small{color:var(--muted)}
     .card{container-type:inline-size;min-width:0;background:radial-gradient(circle at 8% -8%,#617d8120,transparent 38%),var(--bg);border:1px solid var(--border);border-radius:22px;padding:16px;box-shadow:0 14px 35px #0003}.header>div{min-width:0}.sub{overflow-wrap:anywhere}.header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}.brand{font-size:10px;letter-spacing:.18em;color:var(--accent);font-weight:800;margin-bottom:5px}.header h2{font-size:23px}.sub{font-size:12px;color:var(--muted);margin-top:4px}.summary{color:var(--accent);font-size:12px;white-space:nowrap;border:1px solid var(--border);border-radius:20px;padding:7px 10px}
-    .workspace{display:flex;flex-direction:column;gap:8px;min-width:0}.global{width:100%;min-width:0;border:1px solid var(--border);border-radius:12px;background:var(--surface)}.global summary{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;min-height:48px;padding:4px 10px;cursor:pointer}.limit-pair{display:flex;align-items:baseline;gap:9px;flex:1 1 135px;min-width:0}.limit-pair span{color:var(--muted)}.limit-pair b{font-size:15px;white-space:nowrap}.global-body{border-top:1px solid var(--border);padding:12px 14px;display:grid;grid-template-columns:1fr 2fr;gap:8px 16px}.global-body p{font-size:11px}.global-body strong{color:var(--accent)}
+    .workspace{display:flex;flex-direction:column;gap:8px;min-width:0}.global{width:100%;min-width:0;border:1px solid var(--border);border-radius:12px;background:var(--surface)}.global summary{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;min-height:48px;padding:4px 10px;cursor:pointer}.limit-pair{display:flex;align-items:baseline;gap:9px;flex:1 1 135px;min-width:0}.limit-pair span{color:var(--muted)}.limit-pair b{font-size:15px;white-space:nowrap}.global-body{border-top:1px solid var(--border);padding:12px 14px;display:flex;flex-direction:column;gap:6px}.global-body p{font-size:11px}.global-body strong{color:var(--accent)}
     .mode-switch{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-width:72px;min-height:44px;padding:4px 0 4px 6px;font-size:11px;flex:0 0 auto;margin-left:auto;border:0;border-radius:0;background:transparent;box-shadow:none}.limits{display:flex;flex-wrap:wrap;gap:4px 16px;flex:1 1 0;min-width:0}.mode-switch[aria-busy="true"] .switch-track{opacity:.6}.switch-track{width:30px;height:18px;border-radius:12px;background:var(--border);position:relative}.switch-track:after{content:"";position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:var(--text)}.mode-switch[aria-checked="true"] .switch-track{background:var(--accent)}.mode-switch[aria-checked="true"] .switch-track:after{left:15px;background:var(--bg)}
     .fans{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:8px;width:100%;min-width:0}.fans>p{color:var(--muted);font-size:12px;padding:8px 2px}.layout-1 .fans{grid-template-columns:1fr}.layout-2 .fans{grid-template-columns:repeat(2,minmax(0,1fr))}
     .fan-item{display:flex;flex-direction:column;min-width:0;border:1px solid var(--border);border-radius:13px;padding:10px;background:var(--surface)}.device-title{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px;margin-bottom:7px}.device-title h3{font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.badge{font-size:11px;color:var(--good);white-space:nowrap}.off .badge{color:var(--muted)}.error .badge,.unavailable{color:var(--danger)}.device-hero{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:100px}.scene{width:96px;height:96px;flex:0 0 auto;display:grid;place-items:center}.fan-machine{position:relative;width:90px;height:90px;border:7px solid #4d686d;border-radius:15px;background:radial-gradient(circle,#334851 0%,#182a31 68%);box-shadow:inset 0 0 0 3px #809496,0 5px 12px #0006}.fan-wheel{position:absolute;inset:9px;border:3px solid #806668;border-radius:50%;overflow:hidden}.rotor{position:absolute;inset:4px;animation:spin 1.2s linear infinite}.rotor svg{width:100%;height:100%;fill:#8a9499}.running .rotor svg{fill:#dc5b56}.hub{position:absolute;left:50%;top:50%;width:19px;height:19px;transform:translate(-50%,-50%);border:2px solid #abb5ba;border-radius:50%;background:radial-gradient(circle at 30% 25%,#cbd3d7,#667077 80%)}.running .hub{border-color:#f19b8b;background:radial-gradient(circle at 30% 25%,#ffc2ae,#aa393d 80%)}.off .rotor{animation-play-state:paused}@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.rotor{animation:none}}
@@ -78,6 +79,26 @@ export const STYLES = `<style>
     .device-hero:has(+ .controls){margin-bottom:8px}
     [data-more-info]{cursor:pointer}
     .controls button{display:inline-flex;align-items:center;justify-content:center;gap:6px}.controls .action-icon{width:16px;height:16px;flex:0 0 16px;vertical-align:middle}.controls button span{white-space:nowrap}
+    /* M3 engine layer: per-fan trigger lines, D5 status, fault note, confirm bar, threshold sliders. */
+    .engine-lines{margin:2px 0 4px;display:flex;flex-direction:column;gap:2px}
+    .engine-line{font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+    .eng-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--muted);margin-right:5px;vertical-align:1px}
+    .eng-dot.hit{background:var(--good)}
+    .engine-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:2px}
+    .chip{font-size:10px;border:1px solid var(--border);border-radius:999px;padding:1px 7px;color:var(--muted);white-space:nowrap}
+    .chip.ok{border-color:var(--good);color:var(--good)}
+    .chip.no{border-color:var(--danger);color:var(--danger)}
+    .chip.wn{border-color:var(--border);color:var(--muted)}
+    .engine-status{font-size:11px}
+    .fault-note{font-size:11px;color:var(--danger)}
+    .confirm-slot:empty{display:none}
+    .confirm-bar{border:1px solid var(--danger);border-radius:10px;padding:9px 12px;font-size:12px;background:var(--surface)}
+    .confirm-actions{display:flex;gap:8px;margin-top:8px}
+    .thr-row{display:flex;align-items:center;gap:8px;min-width:0}
+    .thr-row .thr-label{color:var(--muted);font-size:11px;white-space:nowrap}
+    .thr-row strong{font-size:12px;white-space:nowrap}
+    .thr-row input[type=range]{flex:1 1 60px;min-width:60px;accent-color:var(--accent)}
+    .thr-row .thr-entity{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   </style>`;
 
 const ICON_ON = '<svg class="action-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5 11 7-11 7Z"/></svg>';
@@ -92,29 +113,45 @@ const hasEntity = (hass, id) => !!id && !!hass?.states?.[id];
 
 const moreInfoAttr = (hass, id) => (hasEntity(hass, id) ? ` data-more-info="${escape(id)}"` : '');
 
-const globalStrip = (config, hass, thresholds, autoMode, expanded) => {
+const globalStrip = (config, hass, thresholds, autoMode, expanded, engineStatus) => {
   const tOn = fmtLimit(thresholds.temperature_on);
   const tOff = fmtLimit(thresholds.temperature_off);
   const hOn = fmtLimit(thresholds.humidity_on);
   const hOff = fmtLimit(thresholds.humidity_off);
   const switchBound = !!config.auto_master_switch;
-  // M1: the switch is display-only (decision timeline — wiring lands with the
-  // engine integration); disabled keeps the control honest until then.
+  // M3: the switch is live — turning OFF requires the in-card confirmation
+  // (rollup-causal precedent); turning ON applies directly.
   const switchMarkup = switchBound
-    ? `<button class="mode-switch" data-control-mode="${autoMode ? 'manual' : 'auto'}" role="switch" aria-label="全域自動控制" aria-checked="${autoMode}" disabled title="自動/手動切換即將開放"><span>${autoMode ? '自動' : '手動'}</span><span class="switch-track" aria-hidden="true"></span></button>`
+    ? `<button class="mode-switch" data-control-mode="${autoMode ? 'manual' : 'auto'}" role="switch" aria-label="全域自動控制" aria-checked="${autoMode}" title="${autoMode ? '點擊切換為手動(需確認)' : '點擊切換為自動'}"><span>${autoMode ? '自動' : '手動'}</span><span class="switch-track" aria-hidden="true"></span></button>`
     : '';
-  const bodyRow = (label, value, unit, entity) =>
-    `<p>${label} <strong>${value}${value === '—' ? '' : ' ' + unit}</strong> · ${escape(entity || '未綁定')}</p>`;
+  // M3: threshold rows carry native range sliders (write path:
+  // number.set_value / input_number.set_value — decision #2, plan §3.2).
+  const thrRow = (label, key, unit) => {
+    const entity = config.thresholds?.[key] || '';
+    const value = thresholds[key];
+    const bounds = numberBounds(entity ? hass?.states?.[entity] : null);
+    const slider = entity
+      ? `<input type="range" data-threshold="${key}" min="${bounds.min}" max="${bounds.max}" step="${bounds.step}" value="${Number.isFinite(value) ? value : bounds.min}" aria-label="${escape(label)}">`
+      : '';
+    return `<div class="thr-row"><span class="thr-label">${escape(label)}</span><strong data-thr-value="${key}">${fmtLimit(value)}${Number.isFinite(value) ? ' ' + escape(unit) : ''}</strong>${slider}<small class="thr-entity">${escape(entity || '未綁定')}</small></div>`;
+  };
+  const statusRow = engineStatus.hasSummaries
+    ? `<p class="engine-status">引擎驅動(D5):<strong>${engineStatus.actuationOn ? '開' : '關'}</strong> · 群組命中 <strong>${engineStatus.matched}/${engineStatus.enabledCount}</strong></p>`
+    : '';
+  const faultNote = engineStatus.faultTotal > 0
+    ? `<p class="fault-note">結構故障 ${engineStatus.faultTotal} 項 — 至規則引擎檢查懸空參照</p>`
+    : '';
   const body = `<div class="global-body">`
-    + bodyRow('溫度 ↑', fmtLimit(thresholds.temperature_on), '°C', config.thresholds.temperature_on)
-    + bodyRow('溫度 ↓', fmtLimit(thresholds.temperature_off), '°C', config.thresholds.temperature_off)
-    + bodyRow('濕度 ↑', fmtLimit(thresholds.humidity_on), '%', config.thresholds.humidity_on)
-    + bodyRow('濕度 ↓', fmtLimit(thresholds.humidity_off), '%', config.thresholds.humidity_off)
+    + thrRow('溫度 ↑', 'temperature_on', '°C')
+    + thrRow('溫度 ↓', 'temperature_off', '°C')
+    + thrRow('濕度 ↑', 'humidity_on', '%')
+    + thrRow('濕度 ↓', 'humidity_off', '%')
+    + statusRow + faultNote
     + `</div>`;
   return `<details class="global"${expanded ? ' open' : ''}><summary aria-label="全域溫濕度上下限,展開或收折"><span class="limits"><span class="limit-pair"><span>溫度 ↑／↓</span><b>${escape(tOn)} / ${escape(tOff)} °C</b></span><span class="limit-pair"><span>濕度 ↑／↓</span><b>${escape(hOn)} / ${escape(hOff)} %</b></span></span>${switchMarkup}</summary>${body}</details>`;
 };
 
-const fanTile = (item, index, hass, thresholds, autoMode, showDetails) => {
+const fanTile = (item, index, hass, thresholds, autoMode, showDetails, engineBundle) => {
   const fan = hasEntity(hass, item.fan_entity) ? hass.states[item.fan_entity] : null;
   const fs = fanState(fan);
   const on = fs === 'on';
@@ -136,7 +173,20 @@ const fanTile = (item, index, hass, thresholds, autoMode, showDetails) => {
   const disabled = ' disabled title="手動操作即將開放"';
   const controls = `<div class="controls"><button data-fan="${escape(item.fan_entity)}" data-mode="on"${on ? ' class="selected"' : ''}${disabled}>${ICON_ON}<span>開啟</span></button><button data-fan="${escape(item.fan_entity)}" data-mode="off"${!unknown && !on ? ' class="selected"' : ''}${disabled}>${ICON_OFF}<span>關閉</span></button></div>`;
   const details = showDetails ? `<div class="device-details"><p class="reason" title="${escape(reason)}">${escape(reason)}</p></div>` : '';
-  return `<article class="fan-item ${itemClass}" data-key="${key}"><header class="device-title"><h3 title="${escape(label)}">${escape(label)}</h3><span class="badge">${badge}</span></header><div class="device-hero">${machine(moreInfoAttr(hass, item.fan_entity))}<div class="live-status"><div class="live-line${tempClass ? ` ${tempClass}` : ''}"${moreInfoAttr(hass, item.temperature_entity)} title="${escape(item.temperature_entity || '')}"><span>目前溫度</span><strong>${fmtReading(temp)}<small> °C</small></strong></div><div class="live-line${humClass ? ` ${humClass}` : ''}"${moreInfoAttr(hass, item.humidity_entity)} title="${escape(item.humidity_entity || '')}"><span>目前濕度</span><strong>${fmtReading(hum)}<small> %</small></strong></div></div></div>${details}${controls}</article>`;
+  // M3 engine trigger lines (plan M3: 成立規則、最後觸發、觸發次數、條件現值標籤)。
+  // Rendered independently of show_device_details — this is the engine
+  // integration, not legacy diagnostics.
+  const engineLines = engineBundle ? engineTileLines(engineBundle) : [];
+  const engineMarkup = engineLines.length
+    ? `<div class="engine-lines">${engineLines.map((line) => {
+        const statusText = line.status === 'hit' ? '命中' : line.status === 'miss' ? '未命中' : '停用';
+        const chips = line.chips.length
+          ? `<span class="engine-chips">${line.chips.map((c) => `<span class="chip ${c.cls}" title="${escape(c.k)}">${escape(c.txt)}</span>`).join('')}</span>`
+          : '';
+        return `<p class="engine-line" title="${escape(line.id)}"><span class="eng-dot ${line.status}"></span>${escape(line.name)} ${statusText}${line.last ? ` · 最後 ${escape(line.last)}` : ''} · ${line.count} 次${chips}</p>`;
+      }).join('')}</div>`
+    : '';
+  return `<article class="fan-item ${itemClass}" data-key="${key}"><header class="device-title"><h3 title="${escape(label)}">${escape(label)}</h3><span class="badge">${badge}</span></header><div class="device-hero">${machine(moreInfoAttr(hass, item.fan_entity))}<div class="live-status"><div class="live-line${tempClass ? ` ${tempClass}` : ''}"${moreInfoAttr(hass, item.temperature_entity)} title="${escape(item.temperature_entity || '')}"><span>目前溫度</span><strong>${fmtReading(temp)}<small> °C</small></strong></div><div class="live-line${humClass ? ` ${humClass}` : ''}"${moreInfoAttr(hass, item.humidity_entity)} title="${escape(item.humidity_entity || '')}"><span>目前濕度</span><strong>${fmtReading(hum)}<small> %</small></strong></div></div></div>${details}${engineMarkup}${controls}</article>`;
 };
 
 export const buildCardMarkup = (config, hass, options = {}) => {
@@ -148,9 +198,20 @@ export const buildCardMarkup = (config, hass, options = {}) => {
   const items = Array.isArray(config.items) ? config.items : [];
   const count = items.filter((item) => hass?.states?.[item.fan_entity]?.state === 'on').length;
   const sub = subtitle(config, hass);
-  const stripVisible = !!config.auto_master_switch || THRESHOLD_KEYS.some((key) => !!config.thresholds?.[key]);
+  // M3 engine layer (decision #4): read-only fingerprint detection every
+  // render — no engine commands, and an absent engine degrades to pure display.
+  const engine = detectEngine(hass?.states || {});
+  const match = matchEngineToItems(engine, items);
+  const engineStatus = engineGroupStatus(match);
+  const stripVisible = !!config.auto_master_switch || engineStatus.hasSummaries
+    || THRESHOLD_KEYS.some((key) => !!config.thresholds?.[key]);
   const cardClass = `card layout-${config.layout}${config.lock_readings_right ? ' readings-right readings-' + config.readings_layout : ''}`;
-  const tiles = items.map((item, index) => fanTile(item, index, hass, thresholds, autoMode, config.show_device_details)).join('')
+  const tiles = items.map((item, index) => fanTile(item, index, hass, thresholds, autoMode, config.show_device_details, match.fans[item.fan_entity])).join('')
     || '<p>尚未設定風扇子卡。</p>';
-  return STYLES + `<section class="${cardClass}"><header class="header"><div><div class="brand">UNiNUS / GREENHOUSE</div><h2>${escape(config.title)}</h2>${sub ? `<p class="sub">${escape(sub)}</p>` : ''}</div><span class="summary">● ${count} / ${items.length} 臺開啟</span></header><div class="workspace">${stripVisible ? globalStrip(config, hass, thresholds, autoMode, !!options.expanded) : ''}<div class="fans">${tiles}</div></div><p class="card-note">動畫依開關回報</p></section>`;
+  // M3: turning the group auto_master OFF requires in-card confirmation
+  // (rollup-causal precedent) — the bar lives in a stable patch region.
+  const confirmBar = options.confirmOff
+    ? `<div class="confirm-bar" role="alert">關閉自動控制?引擎將只記錄、不驅動風扇。<div class="confirm-actions"><button data-confirm="off">確認關閉</button><button data-confirm="cancel">取消</button></div></div>`
+    : '';
+  return STYLES + `<section class="${cardClass}"><header class="header"><div><div class="brand">UNiNUS / GREENHOUSE</div><h2>${escape(config.title)}</h2>${sub ? `<p class="sub">${escape(sub)}</p>` : ''}</div><span class="summary">● ${count} / ${items.length} 臺開啟</span></header><div class="workspace">${stripVisible ? globalStrip(config, hass, thresholds, autoMode, !!options.expanded, engineStatus) : ''}<div class="confirm-slot">${confirmBar}</div><div class="fans">${tiles}</div></div><p class="card-note">動畫依開關回報</p></section>`;
 };

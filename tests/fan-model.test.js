@@ -179,3 +179,28 @@ test('tileDiagnostics reports binding problems, empty when healthy', () => {
   const unbound = cleanConfig({ items: [{}] }).items[0];
   assert.equal(tileDiagnostics(unbound, h), '風扇實體未綁定或不存在');
 });
+
+test('M3 write mapping: threshold/switch/fan services', async () => {
+  const { thresholdService, switchService, fanService } = await import('../src/fan-model.js');
+  assert.deepEqual(thresholdService('number.x'), { domain: 'number', service: 'set_value', entity_id: 'number.x' });
+  assert.deepEqual(thresholdService('input_number.y'), { domain: 'input_number', service: 'set_value', entity_id: 'input_number.y' });
+  assert.equal(thresholdService('sensor.z'), null);
+  assert.equal(thresholdService(''), null);
+  assert.equal(thresholdService(null), null);
+  assert.deepEqual(switchService('switch.auto', false), { domain: 'switch', service: 'turn_off', entity_id: 'switch.auto' });
+  assert.deepEqual(switchService('switch.auto', true), { domain: 'switch', service: 'turn_on', entity_id: 'switch.auto' });
+  assert.equal(switchService('fan.x', true), null);
+  assert.deepEqual(fanService('fan.north', true), { domain: 'fan', service: 'turn_on', entity_id: 'fan.north' });
+  assert.deepEqual(fanService('switch.pump', false), { domain: 'switch', service: 'turn_off', entity_id: 'switch.pump' });
+  assert.equal(fanService('sensor.t', true), null);
+  assert.equal(fanService(undefined, true), null);
+});
+
+test('M3 numberBounds fail-safe defaults', async () => {
+  const { numberBounds } = await import('../src/fan-model.js');
+  assert.deepEqual(numberBounds(state('number.x', '29', { min: 20, max: 35, step: 0.5 })), { min: 20, max: 35, step: 0.5 });
+  assert.deepEqual(numberBounds(undefined), { min: 0, max: 100, step: 0.1 });
+  assert.deepEqual(numberBounds(state('number.x', '29', {})), { min: 0, max: 100, step: 0.1 });
+  // max <= min falls back to 100; non-positive step falls back to 0.1
+  assert.deepEqual(numberBounds(state('number.x', '29', { min: 30, max: 20, step: -1 })), { min: 30, max: 100, step: 0.1 });
+});
