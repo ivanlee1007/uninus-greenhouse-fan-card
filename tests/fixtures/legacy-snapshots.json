@@ -1,0 +1,22 @@
+
+{
+  "snapshots": [
+    {
+      "name": "溫室風扇 · 北區",
+      "snapshot": {
+        "entry_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        "revision": 3,
+        "policy_revision": 2,
+        "bindings": {},
+        "control_mode": "auto",
+        "devices": [
+          { "device_id": "d1", "name": "北區循環扇", "fan_entity": "fan.north", "temperature_entity": "sensor.nt", "humidity_entity": "sensor.nh" },
+          { "device_id": "d2", "name": "南區排氣扇", "fan_entity": "switch.south", "temperature_entity": "sensor.st", "humidity_entity": "sensor.sh" }
+        ],
+        "policy": { "temperature_on": 29, "temperature_off": 25, "humidity_on": 93.4, "humidity_off": 81, "duration_seconds": 120 },
+        "threshold_entities": { "temperature_on": "input_number.to", "temperature_off": "input_number.tf", "humidity_on": "input_number.ho", "humidity_off": "input_number.hf" },
+        "runtime": { "fan.north": { "mode": "auto", "on": true }, "switch.south": { "mode": "off", "on": false } }
+      }
+    }
+  ]
+}
