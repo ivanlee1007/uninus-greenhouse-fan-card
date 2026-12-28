@@ -1,28 +1,48 @@
-// UNiNUS Greenhouse Fan Card — display card.
+// UNiNUS Greenhouse Fan Card — display card element (M1).
 //
 // innerHTML note: every interpolated value passes through escape(), the
 // entity-pattern whitelists in fan-model.js (cleanConfig), or numeric
-// formatting (fmtReading) before reaching the DOM — same contract the legacy
-// card shipped under; no untrusted string is ever injected raw.
+// formatting (fmtReading/fmtLimit) before reaching the DOM — same contract
+// the legacy card shipped under; no untrusted string is ever injected raw.
 //
-// M0 shell: proves the pipeline (registration → setConfig cleaning → set
-// hass → render). The full display layer (animation, reading capsules,
-// layouts, subtitle, more-info, keyed DOM patching) lands in M1 and replaces
-// render()/STYLE below; the model layer (fan-model.js) is already final.
+// Live updates use the legacy keyed-DOM patch (patchLive): fan articles carry
+// data-key and control buttons carry data-mode, so rotor animations, focus
+// and pointer capture survive state polling. First render installs the full
+// markup; later renders patch the stable regions only.
 
-import { cleanConfig, escape, fanState, fmtReading, readSensor, subtitle, thresholdClass, thresholdViews } from './fan-model.js';
+import { cleanConfig } from './fan-model.js';
+import { buildCardMarkup } from './fan-view.js';
 
-const STYLE = `
-:host{display:block;min-width:0;--bg:#10171b;--surface:#1c282e;--text:#eef3f2;--muted:#b8c8c5;--border:#35444b;--accent:#f4cf5a;color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft JhengHei",sans-serif}
-:host([data-theme="light"]){--bg:#edf2ef;--surface:#fff;--text:#21312e;--muted:#4f605b;--border:#c6d3cb;--accent:#155f55}
-.card{background:var(--bg);border:1px solid var(--border);border-radius:22px;padding:16px}
-.brand{font-size:10px;letter-spacing:.18em;color:var(--accent);font-weight:800;margin-bottom:5px}
-h2{font-size:23px;margin:0}
-.sub{font-size:12px;color:var(--muted);margin-top:4px}
-ul{margin:12px 0 0;padding:0;list-style:none}
-li{border:1px solid var(--border);border-radius:10px;background:var(--surface);padding:8px 10px;margin-top:6px;font-size:12px}
-small{color:var(--muted)}
-`;
+const nodeKey = (node) => (node.nodeType === 1
+  ? (node.getAttribute('data-key') || (node.hasAttribute('data-mode') ? `mode:${node.getAttribute('data-mode')}` : ''))
+  : '');
+
+// Ported verbatim from the legacy card: attribute diff + keyed child matching.
+const patchLive = (target, next) => {
+  if (target.nodeType === 3) {
+    if (target.data !== next.data) target.data = next.data;
+    return;
+  }
+  for (const attr of [...target.attributes]) if (!next.hasAttribute(attr.name)) target.removeAttribute(attr.name);
+  for (const attr of [...next.attributes]) if (target.getAttribute(attr.name) !== attr.value) target.setAttribute(attr.name, attr.value);
+  const original = [...target.childNodes];
+  const used = new Set();
+  for (const [index, child] of [...next.childNodes].entries()) {
+    const key = nodeKey(child);
+    let old = key ? original.find((n) => nodeKey(n) === key && !used.has(n)) : original[index];
+    if (old && (used.has(old) || nodeKey(old) !== key || old.nodeType !== child.nodeType || old.nodeName !== child.nodeName)) old = null;
+    if (!old) {
+      target.insertBefore(child, target.childNodes[index] || null);
+      continue;
+    }
+    used.add(old);
+    if (target.childNodes[index] !== old) target.insertBefore(old, target.childNodes[index] || null);
+    patchLive(old, child);
+  }
+  for (const old of original) if (!used.has(old) && old.parentNode === target) old.remove();
+};
+
+const PATCH_REGIONS = ['.header', '.global summary', '.fans', '.card-note'];
 
 export class UninusGreenhouseFanCard extends HTMLElement {
   static get buildVersion() {
@@ -34,6 +54,8 @@ export class UninusGreenhouseFanCard extends HTMLElement {
     this.attachShadow({ mode: 'open' });
     this.config = null;
     this._hass = null;
+    this._expanded = false; // details.global open state, kept across re-renders
+    this._wired = false;
   }
 
   setConfig(value) {
@@ -53,33 +75,51 @@ export class UninusGreenhouseFanCard extends HTMLElement {
   }
 
   connectedCallback() {
+    if (!this._wired) {
+      this._wired = true;
+      this.shadowRoot.addEventListener('click', (e) => {
+        const more = e.target.closest?.('[data-more-info]');
+        if (more) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.openMoreInfo(more.getAttribute('data-more-info'));
+        }
+      });
+      // toggle does not bubble — capture phase on the shadow root.
+      this.shadowRoot.addEventListener('toggle', (e) => {
+        if (e.target?.matches?.('details.global')) this._expanded = !!e.target.open;
+      }, true);
+    }
     this.render();
   }
 
+  openMoreInfo(entityId) {
+    if (!entityId) return;
+    this.dispatchEvent(new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId } }));
+  }
+
   render() {
-    if (!this.config) {
-      this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="card"><p>尚未設定風扇子卡。</p></div>`;
-      return;
+    if (!this.config) return;
+    this.setAttribute('data-theme', this.config.theme);
+    const html = buildCardMarkup(this.config, this._hass, { expanded: this._expanded });
+    const existing = this.shadowRoot.querySelector('.card');
+    const canPatch = !!existing && typeof document !== 'undefined' && typeof document.createElement === 'function';
+    if (canPatch) {
+      const next = document.createElement('template');
+      next.innerHTML = html;
+      const card = next.content.querySelector('.card');
+      if (card && existing.className !== card.className) existing.className = card.className;
+      for (const selector of PATCH_REGIONS) {
+        const old = this.shadowRoot.querySelector(selector);
+        const fresh = next.content.querySelector(selector);
+        if (old && fresh) patchLive(old, fresh);
+      }
+    } else {
+      this.shadowRoot.innerHTML = html;
     }
-    const config = this.config;
-    this.setAttribute('data-theme', config.theme);
-    const thresholds = thresholdViews(config, this._hass);
-    const rows = config.items.map((item) => {
-      const fs = fanState(this._hass?.states?.[item.fan_entity]);
-      const t = readSensor(this._hass?.states?.[item.temperature_entity], 'temperature');
-      const h = readSensor(this._hass?.states?.[item.humidity_entity], 'humidity');
-      const tempClass = thresholdClass(t, thresholds.temperature_on, thresholds.temperature_off);
-      const humClass = thresholdClass(h, thresholds.humidity_on, thresholds.humidity_off);
-      return `<li><b>${escape(item.name || item.fan_entity || '未命名')}</b> · ${fs ?? '—'} ·
-        <span class="${tempClass}">${fmtReading(t)} °C</span> · <span class="${humClass}">${fmtReading(h)} %</span></li>`;
-    }).join('');
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style>
-<div class="card">
-  <div class="brand">UNiNUS GREENHOUSE</div>
-  <h2>${escape(config.title)}</h2>
-  <p class="sub">${escape(subtitle(config, this._hass))}</p>
-  <ul>${rows || '<li>尚未設定風扇子卡。</li>'}</ul>
-  <small>v${UninusGreenhouseFanCard.buildVersion}</small>
-</div>`;
+  }
+
+  getCardSize() {
+    return Math.max(3, (this.config?.items?.length || 0) * 3);
   }
 }

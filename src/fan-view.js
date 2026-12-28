@@ -1,0 +1,156 @@
+// UNiNUS Greenhouse Fan Card — pure view layer (M1 display).
+//
+// buildCardMarkup(config, hass, options) returns the full HTML string
+// (style + card). No DOM access here: every helper is pure and unit-tested
+// under tests/fan-view.test.js; the card element (fan-card.js) applies the
+// markup and owns keyed DOM patching for live updates.
+//
+// Ported from the legacy card (www/uninus-greenhouse-fan-card.js v0.7.3) with
+// these deliberate changes (docs/IMPLEMENTATION-PLAN.md):
+//   - decision #10: the legacy "控制模式 · 條件計時中/開關回報" row is NOT
+//     ported; .device-details keeps only the diagnostics reason line, with the
+//     legacy 48px reserved height removed (tighter animation→buttons spacing).
+//   - no integration group-status region: the card has no backend of its own;
+//     engine trigger info arrives read-only via hass.states fingerprinting (M3).
+//   - manual buttons render disabled until M5 wires decision 1(c) semantics
+//     (enabled only while the group auto_master switch is off).
+//   - threshold gauges (drag sliders) are M3; M1 shows read-only values in the
+//     global strip body.
+//   - legacy strings kept verbatim where they are established UI: badges
+//     已開啟/已關閉/未知, reading labels 目前溫度/目前濕度, summary 臺開啟.
+
+import {
+  THRESHOLD_KEYS, escape, fanState, fmtReading, readSensor,
+  subtitle, thresholdClass, thresholdViews, tileDiagnostics,
+} from './fan-model.js';
+
+// Display CSS ported verbatim from the legacy card minus: gauge/threshold-demo
+// (M3), editor (M2), mode-row + resume button (decision #10 / M5 semantics),
+// and the legacy .device-details min-height (decision #10).
+export const STYLES = `<style>
+    :host{display:block;min-width:0;--bg:#10171b;--surface:#1c282e;--inner:#142027;--text:#eef3f2;--muted:#b8c8c5;--border:#35444b;--accent:#f4cf5a;--good:#8cdbb3;--danger:#ffada5;color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    :host([data-theme="light"]){--bg:#edf2ef;--surface:#fff;--inner:#e6eee9;--text:#21312e;--muted:#4f605b;--border:#c6d3cb;--accent:#155f55;--good:#16633d;--danger:#a83220}
+    *{box-sizing:border-box}button{font:inherit;color:var(--text);background:var(--inner);border:1px solid var(--border);border-radius:8px;min-height:44px;padding:7px 11px;cursor:pointer;font-weight:650}button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}h2,h3,p{margin:0}small{color:var(--muted)}
+    .card{container-type:inline-size;min-width:0;background:radial-gradient(circle at 8% -8%,#617d8120,transparent 38%),var(--bg);border:1px solid var(--border);border-radius:22px;padding:16px;box-shadow:0 14px 35px #0003}.header>div{min-width:0}.sub{overflow-wrap:anywhere}.header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}.brand{font-size:10px;letter-spacing:.18em;color:var(--accent);font-weight:800;margin-bottom:5px}.header h2{font-size:23px}.sub{font-size:12px;color:var(--muted);margin-top:4px}.summary{color:var(--accent);font-size:12px;white-space:nowrap;border:1px solid var(--border);border-radius:20px;padding:7px 10px}
+    .workspace{display:flex;flex-direction:column;gap:8px;min-width:0}.global{width:100%;min-width:0;border:1px solid var(--border);border-radius:12px;background:var(--surface)}.global summary{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;min-height:48px;padding:4px 10px;cursor:pointer}.limit-pair{display:flex;align-items:baseline;gap:9px;flex:1 1 135px;min-width:0}.limit-pair span{color:var(--muted)}.limit-pair b{font-size:15px;white-space:nowrap}.global-body{border-top:1px solid var(--border);padding:12px 14px;display:grid;grid-template-columns:1fr 2fr;gap:8px 16px}.global-body p{font-size:11px}.global-body strong{color:var(--accent)}
+    .mode-switch{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-width:72px;min-height:44px;padding:4px 0 4px 6px;font-size:11px;flex:0 0 auto;margin-left:auto;border:0;border-radius:0;background:transparent;box-shadow:none}.limits{display:flex;flex-wrap:wrap;gap:4px 16px;flex:1 1 0;min-width:0}.mode-switch[aria-busy="true"] .switch-track{opacity:.6}.switch-track{width:30px;height:18px;border-radius:12px;background:var(--border);position:relative}.switch-track:after{content:"";position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:var(--text)}.mode-switch[aria-checked="true"] .switch-track{background:var(--accent)}.mode-switch[aria-checked="true"] .switch-track:after{left:15px;background:var(--bg)}
+    .fans{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:8px;width:100%;min-width:0}.fans>p{color:var(--muted);font-size:12px;padding:8px 2px}.layout-1 .fans{grid-template-columns:1fr}.layout-2 .fans{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .fan-item{display:flex;flex-direction:column;min-width:0;border:1px solid var(--border);border-radius:13px;padding:10px;background:var(--surface)}.device-title{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:26px;margin-bottom:7px}.device-title h3{font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.badge{font-size:11px;color:var(--good);white-space:nowrap}.off .badge{color:var(--muted)}.error .badge,.unavailable{color:var(--danger)}.device-hero{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:100px}.scene{width:96px;height:96px;flex:0 0 auto;display:grid;place-items:center}.fan-machine{position:relative;width:90px;height:90px;border:7px solid #4d686d;border-radius:15px;background:radial-gradient(circle,#334851 0%,#182a31 68%);box-shadow:inset 0 0 0 3px #809496,0 5px 12px #0006}.fan-wheel{position:absolute;inset:9px;border:3px solid #806668;border-radius:50%;overflow:hidden}.rotor{position:absolute;inset:4px;animation:spin 1.2s linear infinite}.rotor svg{width:100%;height:100%;fill:#8a9499}.running .rotor svg{fill:#dc5b56}.hub{position:absolute;left:50%;top:50%;width:19px;height:19px;transform:translate(-50%,-50%);border:2px solid #abb5ba;border-radius:50%;background:radial-gradient(circle at 30% 25%,#cbd3d7,#667077 80%)}.running .hub{border-color:#f19b8b;background:radial-gradient(circle at 30% 25%,#ffc2ae,#aa393d 80%)}.off .rotor{animation-play-state:paused}@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.rotor{animation:none}}
+    .live-status{margin-left:auto;text-align:right;min-width:0;display:grid;justify-items:end;gap:9px}.live-line{width:100%;text-align:right}.live-line span,.live-line strong{display:block}.live-line span{color:var(--muted);font-size:11px}.live-line strong{font-size:21px}.device-details{margin:6px 0}.reason{color:var(--muted);font-size:11px;margin-top:4px;min-height:2em}.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:auto}.controls button.selected{border-color:var(--accent);color:var(--accent)}.card-note{margin-top:10px;font-size:11px;color:var(--muted)}.status{color:var(--danger);margin:8px 0}
+    @container(max-width:630px){.layout-2 .fan-item{padding:8px}.layout-2 .device-title{flex-wrap:wrap;gap:3px}.layout-2 .device-title h3{width:100%;font-size:13px}.layout-2 .device-hero{flex-direction:column;gap:4px}.layout-2 .live-status{margin:0;width:100%;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;justify-items:stretch}.layout-2 .live-line{text-align:center}.layout-2 .live-line strong{font-size:16px;white-space:nowrap}.layout-2 .live-line span{font-size:10px}.layout-2 .controls{gap:4px}.layout-2 .controls button{padding:6px 2px;font-size:11px;min-width:0;min-height:44px}.layout-2 .reason{overflow-wrap:anywhere}}@container(max-width:370px){.card{padding:13px}.header h2{font-size:17px}.global summary{gap:6px}.limit-pair{flex-basis:100%;justify-content:space-between}.limit-pair b{font-size:13px}.device-hero{gap:6px}.scene{width:80px;height:80px}.fan-machine{transform:scale(.82)}.live-line strong{font-size:17px}}@media(max-width:450px){.global-body{grid-template-columns:1fr}}
+    /* Named card query stays stable through hero/field containment. Opt-in only. */
+    .card{container-name:uninus-fan-card}
+    .readings-right .device-hero{align-items:center}
+    .readings-right .live-status{margin:0;width:max-content;flex:0 0 auto;grid-template-columns:1fr;gap:4px}
+    .readings-right .scene{justify-self:center}
+    .readings-right .live-line{width:100%}
+    .readings-compact .device-hero{display:flex;justify-content:center;gap:20px}
+    .readings-compact .live-status{justify-items:end}
+    .readings-compact .live-line{text-align:right}
+    .readings-split .device-hero{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0}
+    .readings-split .scene{justify-self:center;max-width:100%}
+    .readings-split .live-status{display:grid;justify-self:center;justify-items:center}
+    .readings-split .live-line{text-align:center}
+    /* B owns definite grid tracks; cqw below is each readout, never viewport/card. */
+    .readings-columns .device-hero{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+    .readings-columns .scene{max-width:100%}
+    .readings-columns .live-status{display:contents}
+    .readings-columns .live-line{container-type:inline-size;container-name:uninus-reading-field;min-width:0;width:100%;justify-self:stretch;text-align:center}
+    .readings-columns .live-line strong{font-size:clamp(13px,15cqw,36px)}
+    .readings-columns .live-line:nth-child(2) strong{font-size:clamp(14px,16cqw,40px)}
+    .readings-columns .live-line strong small{font-size:.55em}
+    .readings-columns .live-line span{font-size:clamp(10px,6cqw,12px)}
+    @container uninus-fan-card (max-width:440px){.readings-columns .device-hero{grid-template-columns:repeat(2,minmax(0,1fr));gap:0}.readings-columns .live-status{display:grid;width:100%;justify-self:stretch;justify-items:stretch}}
+    @container uninus-fan-card (max-width:630px){.readings-columns.layout-2 .device-hero{grid-template-columns:repeat(2,minmax(0,1fr));gap:0}.readings-columns.layout-2 .live-status{display:grid;width:100%;justify-self:stretch;justify-items:stretch}}
+    /* Approved V2: symmetric low/high numeric capsules; normal stays neutral. */
+    :host{--reading-low-ink:#008044;--reading-low-bg:#e5f6eb;--reading-low-border:#78c99c;--reading-high-ink:#b12c24;--reading-high-bg:#ffe8e4;--reading-high-border:#e6a09a}
+    :host([data-theme="dark"]){--reading-low-ink:#83edb0;--reading-low-bg:#123d2b;--reading-low-border:#3e9668;--reading-high-ink:#ffada5;--reading-high-bg:#4a2826;--reading-high-border:#a65751}
+    .live-line strong{width:max-content;max-width:100%;margin-inline:auto;padding:3px 7px;border:1px solid transparent;border-radius:8px;white-space:nowrap;line-height:1.35}
+    .live-line.threshold-low strong{background:var(--reading-low-bg);border-color:var(--reading-low-border);color:var(--reading-low-ink)}
+    .live-line.threshold-low strong small{color:var(--reading-low-ink)}
+    .live-line.threshold-high strong{background:var(--reading-high-bg);border-color:var(--reading-high-border);color:var(--reading-high-ink);text-decoration:none}
+    .live-line.threshold-high strong small{color:var(--reading-high-ink)}
+    .live-line.threshold-low strong::before{content:'↓';font-size:.7em;margin-right:4px;vertical-align:.08em;font-weight:800}
+    .live-line.threshold-high strong::before{content:'↑';font-size:.7em;margin-right:4px;vertical-align:.08em;font-weight:800}
+    /* Tiny fixed-two tiles retain full values/units, never clipped text. */
+    @container uninus-fan-card (max-width:370px){.layout-2 .live-line strong{padding-inline:1px}.layout-2 .live-line strong::before{margin-right:2px}}@container uninus-fan-card (max-width:330px){.layout-2:not(.readings-right) .live-status{grid-template-columns:1fr;gap:4px}}
+    /* Hidden diagnostics must not leave readout borders touching controls. */
+    .device-hero:has(+ .controls){margin-bottom:8px}
+    [data-more-info]{cursor:pointer}
+    .controls button{display:inline-flex;align-items:center;justify-content:center;gap:6px}.controls .action-icon{width:16px;height:16px;flex:0 0 16px;vertical-align:middle}.controls button span{white-space:nowrap}
+  </style>`;
+
+const ICON_ON = '<svg class="action-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5 11 7-11 7Z"/></svg>';
+const ICON_OFF = '<svg class="action-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>';
+
+// Legacy rotor markup, verbatim. sceneAttrs carries the optional more-info hook.
+const machine = (sceneAttrs) => `<div class="scene" aria-hidden="true"${sceneAttrs}><div class="fan-machine"><div class="fan-wheel"><div class="rotor"><svg viewBox="0 0 100 100"><g><path d="M48 48 C15 50 9 23 28 13 C43 6 58 21 48 48Z"/><path d="M48 48 C15 50 9 23 28 13 C43 6 58 21 48 48Z" transform="rotate(90 50 50)"/><path d="M48 48 C15 50 9 23 28 13 C43 6 58 21 48 48Z" transform="rotate(180 50 50)"/><path d="M48 48 C15 50 9 23 28 13 C43 6 58 21 48 48Z" transform="rotate(270 50 50)"/></g></svg></div><div class="hub"></div></div></div></div>`;
+
+export const fmtLimit = (value) => (Number.isFinite(value) ? value.toFixed(1) : '—');
+
+const hasEntity = (hass, id) => !!id && !!hass?.states?.[id];
+
+const moreInfoAttr = (hass, id) => (hasEntity(hass, id) ? ` data-more-info="${escape(id)}"` : '');
+
+const globalStrip = (config, hass, thresholds, autoMode, expanded) => {
+  const tOn = fmtLimit(thresholds.temperature_on);
+  const tOff = fmtLimit(thresholds.temperature_off);
+  const hOn = fmtLimit(thresholds.humidity_on);
+  const hOff = fmtLimit(thresholds.humidity_off);
+  const switchBound = !!config.auto_master_switch;
+  // M1: the switch is display-only (decision timeline — wiring lands with the
+  // engine integration); disabled keeps the control honest until then.
+  const switchMarkup = switchBound
+    ? `<button class="mode-switch" data-control-mode="${autoMode ? 'manual' : 'auto'}" role="switch" aria-label="全域自動控制" aria-checked="${autoMode}" disabled title="自動/手動切換即將開放"><span>${autoMode ? '自動' : '手動'}</span><span class="switch-track" aria-hidden="true"></span></button>`
+    : '';
+  const bodyRow = (label, value, unit, entity) =>
+    `<p>${label} <strong>${value}${value === '—' ? '' : ' ' + unit}</strong> · ${escape(entity || '未綁定')}</p>`;
+  const body = `<div class="global-body">`
+    + bodyRow('溫度 ↑', fmtLimit(thresholds.temperature_on), '°C', config.thresholds.temperature_on)
+    + bodyRow('溫度 ↓', fmtLimit(thresholds.temperature_off), '°C', config.thresholds.temperature_off)
+    + bodyRow('濕度 ↑', fmtLimit(thresholds.humidity_on), '%', config.thresholds.humidity_on)
+    + bodyRow('濕度 ↓', fmtLimit(thresholds.humidity_off), '%', config.thresholds.humidity_off)
+    + `</div>`;
+  return `<details class="global"${expanded ? ' open' : ''}><summary aria-label="全域溫濕度上下限,展開或收折"><span class="limits"><span class="limit-pair"><span>溫度 ↑／↓</span><b>${escape(tOn)} / ${escape(tOff)} °C</b></span><span class="limit-pair"><span>濕度 ↑／↓</span><b>${escape(hOn)} / ${escape(hOff)} %</b></span></span>${switchMarkup}</summary>${body}</details>`;
+};
+
+const fanTile = (item, index, hass, thresholds, autoMode, showDetails) => {
+  const fan = hasEntity(hass, item.fan_entity) ? hass.states[item.fan_entity] : null;
+  const fs = fanState(fan);
+  const on = fs === 'on';
+  const unknown = fs === null || fs === 'unknown';
+  const label = item.name || item.fan_entity || `風扇 ${index + 1}`;
+  const temp = readSensor(hass?.states?.[item.temperature_entity], 'temperature');
+  const hum = readSensor(hass?.states?.[item.humidity_entity], 'humidity');
+  const tempClass = !Number.isFinite(temp) ? 'unavailable'
+    : thresholdClass(temp, thresholds.temperature_on, thresholds.temperature_off) === 'high' && autoMode ? 'threshold-high'
+    : thresholdClass(temp, thresholds.temperature_on, thresholds.temperature_off) === 'low' && autoMode ? 'threshold-low' : '';
+  const humClass = !Number.isFinite(hum) ? 'unavailable'
+    : thresholdClass(hum, thresholds.humidity_on, thresholds.humidity_off) === 'high' && autoMode ? 'threshold-high'
+    : thresholdClass(hum, thresholds.humidity_on, thresholds.humidity_off) === 'low' && autoMode ? 'threshold-low' : '';
+  const reason = tileDiagnostics(item, hass);
+  const itemClass = unknown ? 'off error' : on ? 'running' : 'off';
+  const badge = unknown ? '● 未知' : on ? '● 已開啟' : '● 已關閉';
+  const key = escape(JSON.stringify([item.device_id || item.fan_entity, index]));
+  // M1: buttons are layout-complete but inert; M5 wires decision 1(c).
+  const disabled = ' disabled title="手動操作即將開放"';
+  const controls = `<div class="controls"><button data-fan="${escape(item.fan_entity)}" data-mode="on"${on ? ' class="selected"' : ''}${disabled}>${ICON_ON}<span>開啟</span></button><button data-fan="${escape(item.fan_entity)}" data-mode="off"${!unknown && !on ? ' class="selected"' : ''}${disabled}>${ICON_OFF}<span>關閉</span></button></div>`;
+  const details = showDetails ? `<div class="device-details"><p class="reason" title="${escape(reason)}">${escape(reason)}</p></div>` : '';
+  return `<article class="fan-item ${itemClass}" data-key="${key}"><header class="device-title"><h3 title="${escape(label)}">${escape(label)}</h3><span class="badge">${badge}</span></header><div class="device-hero">${machine(moreInfoAttr(hass, item.fan_entity))}<div class="live-status"><div class="live-line${tempClass ? ` ${tempClass}` : ''}"${moreInfoAttr(hass, item.temperature_entity)} title="${escape(item.temperature_entity || '')}"><span>目前溫度</span><strong>${fmtReading(temp)}<small> °C</small></strong></div><div class="live-line${humClass ? ` ${humClass}` : ''}"${moreInfoAttr(hass, item.humidity_entity)} title="${escape(item.humidity_entity || '')}"><span>目前濕度</span><strong>${fmtReading(hum)}<small> %</small></strong></div></div></div>${details}${controls}</article>`;
+};
+
+export const buildCardMarkup = (config, hass, options = {}) => {
+  const thresholds = thresholdViews(config, hass);
+  const switchState = config.auto_master_switch ? hass?.states?.[config.auto_master_switch] : null;
+  // No switch bound = display-only group; treat as auto for reading styling
+  // (legacy contract: threshold styling only while the group runs automatic).
+  const autoMode = !config.auto_master_switch || switchState?.state === 'on';
+  const items = Array.isArray(config.items) ? config.items : [];
+  const count = items.filter((item) => hass?.states?.[item.fan_entity]?.state === 'on').length;
+  const sub = subtitle(config, hass);
+  const stripVisible = !!config.auto_master_switch || THRESHOLD_KEYS.some((key) => !!config.thresholds?.[key]);
+  const cardClass = `card layout-${config.layout}${config.lock_readings_right ? ' readings-right readings-' + config.readings_layout : ''}`;
+  const tiles = items.map((item, index) => fanTile(item, index, hass, thresholds, autoMode, config.show_device_details)).join('')
+    || '<p>尚未設定風扇子卡。</p>';
+  return STYLES + `<section class="${cardClass}"><header class="header"><div><div class="brand">UNiNUS / GREENHOUSE</div><h2>${escape(config.title)}</h2>${sub ? `<p class="sub">${escape(sub)}</p>` : ''}</div><span class="summary">● ${count} / ${items.length} 臺開啟</span></header><div class="workspace">${stripVisible ? globalStrip(config, hass, thresholds, autoMode, !!options.expanded) : ''}<div class="fans">${tiles}</div></div><p class="card-note">動畫依開關回報</p></section>`;
+};
