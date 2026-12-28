@@ -22,8 +22,12 @@ import { applyEditorChange } from './editor-model.js';
 import { detectEngine, matchEngineToItems, fmtEpochTime } from './engine-model.js';
 
 const EDITOR_STYLE = `<style>
-  :host{display:block;min-width:0;--bg:#10171b;--surface:#1c282e;--inner:#142027;--text:#eef3f2;--muted:#b8c8c5;--border:#35444b;--accent:#f4cf5a;--good:#8cdbb3;--danger:#ffada5;color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-  :host([data-theme="light"]){--bg:#edf2ef;--surface:#fff;--inner:#e6eee9;--text:#21312e;--muted:#4f605b;--border:#c6d3cb;--accent:#155f55;--good:#16633d;--danger:#a83220}
+  /* The settings UI follows HA's CURRENT theme — it must NOT force its own
+     palette (user directive 2026-12-28: "adopt HA's theme, don't assign your
+     own background"). HA frontend theme variables inherit into this shadow
+     root, so every color resolves from the active theme; the literals are
+     offline-harness fallbacks only (no HA variables present there). */
+  :host{display:block;min-width:0;--bg:var(--primary-background-color,#10171b);--surface:var(--card-background-color,#1c282e);--inner:var(--secondary-background-color,#142027);--text:var(--primary-text-color,#eef3f2);--muted:var(--secondary-text-color,#b8c8c5);--border:var(--divider-color,#35444b);--accent:var(--primary-color,#f4cf5a);--good:var(--success-color,#8cdbb3);--danger:var(--error-color,#ffada5);color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
   *{box-sizing:border-box}
   button,input,select{font:inherit;color:var(--text);background:var(--inner);border:1px solid var(--border);border-radius:8px}
   button{min-height:44px;padding:7px 11px;cursor:pointer;font-weight:650}
