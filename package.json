@@ -1,6 +1,6 @@
 {
   "name": "uninus-greenhouse-fan-card",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Home Assistant Lovelace card — UNiNUS greenhouse fan group: fan animation, readings, manual control; control logic via uninus-greenhouse-rule-engine.",
   "type": "module",
   "main": "uninus-greenhouse-fan-card.js",

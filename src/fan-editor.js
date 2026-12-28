@@ -1,8 +1,9 @@
 // UNiNUS Greenhouse Fan Card — Lovelace card editor (M2).
 //
-// Registered via the card's getConfigElement (family pitfall: the editor
-// element MUST be registered before it is returned, or the picker add-flow
-// stalls). Every mutation flows through editor-model.applyEditorChange so the
+// Registered via the card's getConfigElement(), which must return an ELEMENT
+// (document.createElement of this REGISTERED tag) — returning the class itself
+// breaks the HA picker with "…addEventListener is not a function". Every
+// mutation flows through editor-model.applyEditorChange so the
 // round-trip is unit-tested; persistence is the Lovelace-standard
 // `config-changed` event — the same contract the legacy card's editor used.
 //

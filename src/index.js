@@ -4,8 +4,9 @@
 // prepends `custom:` itself (cardKey / _renderCardElement); registering
 // `custom:<tag>` here would double-prefix it and the picker spins forever
 // (family pitfall, rule-engine-card v0.19.1). The M2 editor element is
-// registered here too — getConfigElement must only ever return a REGISTERED
-// class, or the picker's add-flow stalls.
+// registered here too — getConfigElement() must return an ELEMENT built via
+// document.createElement of this REGISTERED tag (returning the class itself
+// breaks the picker with "…addEventListener is not a function").
 
 import { UninusGreenhouseFanCard } from './fan-card.js';
 import { UninusGreenhouseFanCardEditor } from './fan-editor.js';
@@ -16,8 +17,9 @@ const EDITOR_TAG = 'uninus-greenhouse-fan-card-editor';
 if (!customElements.get(TAG)) {
   customElements.define(TAG, UninusGreenhouseFanCard);
 }
-// M2: register the editor element BEFORE the card can return it via
-// getConfigElement — the family pitfall that stalls the picker add-flow.
+// M2: register the editor tag at module load so the card's getConfigElement()
+// can document.createElement it later (returning the class instead of an
+// element is what breaks the picker with "…addEventListener is not a function").
 if (!customElements.get(EDITOR_TAG)) {
   customElements.define(EDITOR_TAG, UninusGreenhouseFanCardEditor);
 }

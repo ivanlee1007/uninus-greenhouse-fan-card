@@ -13,7 +13,6 @@
 import { cleanConfig, fanService, readNumberEntity, switchService, thresholdService } from './fan-model.js';
 import { buildCardMarkup } from './fan-view.js';
 import { collectFaults, detectEngine, faultKey, matchEngineToItems } from './engine-model.js';
-import { UninusGreenhouseFanCardEditor } from './fan-editor.js';
 
 const nodeKey = (node) => (node.nodeType === 1
   ? (node.getAttribute('data-key') || (node.hasAttribute('data-mode') ? `mode:${node.getAttribute('data-mode')}` : ''))
@@ -51,10 +50,13 @@ export class UninusGreenhouseFanCard extends HTMLElement {
     return typeof __CARD_VERSION__ !== 'undefined' ? __CARD_VERSION__ : '0.0.0-dev';
   }
 
-  // Family pitfall: getConfigElement must return a REGISTERED editor class,
-  // or the picker add-flow stalls. index.js defines the tag before use.
+  // HA contract: getConfigElement() must return an ELEMENT (an instance
+  // created via document.createElement of a REGISTERED tag), never the class
+  // itself. Returning the class makes the picker call addEventListener on a
+  // function → "…addEventListener is not a function". index.js defines the
+  // editor tag at module load, so createElement yields a real editor here.
   static getConfigElement() {
-    return UninusGreenhouseFanCardEditor;
+    return document.createElement('uninus-greenhouse-fan-card-editor');
   }
 
   constructor() {
