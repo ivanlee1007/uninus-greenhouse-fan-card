@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCardMarkup, fmtLimit } from '../src/fan-view.js';
+import { bandGradient, buildCardMarkup, fmtLimit, gaugePct, thresholdScale } from '../src/fan-view.js';
 import { cleanConfig } from '../src/fan-model.js';
 
 const state = (id, s, attributes = {}) => ({ entity_id: id, state: String(s), attributes });
@@ -106,11 +106,13 @@ test('global strip visibility and limit values', () => {
   const bare = cleanConfig({ items: [{ fan_entity: 'fan.north' }] });
   const html = buildCardMarkup(bare, sampleHass());
   assert.ok(!html.includes('<details class="global"'));
-  // thresholds bound -> strip with values and 未綁定 rows for humidity
+  // thresholds bound -> strip with summary values; the v1.0.2 gauges render
+  // and an unbound metric shows as a disabled grip (no more 未綁定 text rows).
   const withStrip = buildCardMarkup(sampleConfig(), sampleHass());
   assert.ok(withStrip.includes('29.0 / 25.0 °C'));
   assert.ok(withStrip.includes('— / — %'));
-  assert.ok(withStrip.includes('未綁定'));
+  assert.ok(withStrip.includes('threshold-group'));
+  assert.ok(withStrip.includes('aria-disabled="true"'));
   // switch bound -> mode switch present, disabled in M1, checked when on
   const config = cleanConfig({ ...sampleConfig(), auto_master_switch: 'switch.auto' });
   const hass = hassWith([...Object.values(sampleHass().states), state('switch.auto', 'on')]);
@@ -207,19 +209,34 @@ test('M3: D5 status row and fault note in global body', () => {
   assert.ok(html2.includes('結構故障 1 項'));
 });
 
-test('M3: threshold sliders render for bound entities with bounds', () => {
+test('v1.0.2: threshold gauges render for bound entities (no native sliders)', () => {
   const config = cleanConfig({ ...sampleConfig(), thresholds: {
     temperature_on: 'input_number.t_on', temperature_off: 'input_number.t_off',
     humidity_on: 'input_number.h_on', humidity_off: 'input_number.h_off',
   } });
   const html = buildCardMarkup(config, engineStates());
-  assert.match(html, /data-threshold="temperature_on" min="20" max="35" step="0.5" value="29"/);
-  assert.match(html, /data-threshold="humidity_off" min="50" max="100" step="0.5" value="81"/);
-  // unbound threshold -> no slider, dash value
+  // two threshold groups (temperature + humidity), each a gauge band + off/on
+  // grips + value chips + min/max edges
+  assert.ok(html.includes('data-group="temperature"'));
+  assert.ok(html.includes('data-group="humidity"'));
+  assert.ok(html.includes('data-band="temperature"'));
+  assert.ok(html.includes('data-grip="temperature:off"'));
+  assert.ok(html.includes('data-grip="temperature:on"'));
+  assert.ok(html.includes('data-chip="humidity:on"'));
+  assert.ok(html.includes('data-entity="input_number.t_on"'));
+  assert.ok(html.includes('data-edge-min="temperature"'));
+  // tri-band risk gradient legend
+  assert.ok(html.includes('zone-legend'));
+  assert.ok(html.includes('高於啟動上限（需啟動）'));
+  // the M3 native range sliders are gone
+  assert.ok(!html.includes('input type="range"'));
+  // unbound side -> disabled grip; bound side -> draggable + data-entity
   const partial = cleanConfig({ ...sampleConfig(), thresholds: { temperature_on: 'input_number.t_on' } });
   const html2 = buildCardMarkup(partial, engineStates());
-  assert.ok(!html2.includes('data-threshold="humidity_on"'));
-  assert.ok(html2.includes('未綁定'));
+  assert.ok(html2.includes('grip on draggable'));           // temperature:on bound
+  assert.ok(html2.includes('data-entity="input_number.t_on"'));
+  assert.ok(html2.includes('aria-disabled="true"'));        // unbound grips
+  assert.ok(!html2.includes('data-entity="input_number.h_on"')); // humidity unbound
 });
 
 test('M3: confirm bar renders only when requested', () => {
@@ -362,4 +379,47 @@ test('M5 decision 1(c): manual buttons gate on the auto_master switch', () => {
   const bare = cleanConfig({ ...m5Config(), auto_master_switch: '' });
   const bareHtml = buildCardMarkup(bare, faultHass());
   assert.ok(fanButtons(bareHtml).every((b) => !b.includes('disabled')));
+});
+
+// --- v1.0.2: threshold gauge geometry (pure helpers) ------------------------
+
+test('gaugePct maps a value onto the scale and clamps', () => {
+  const sc = { min: 20, max: 35 };
+  assert.ok(Math.abs(gaugePct(sc, 20) - 0) < 1e-9);
+  assert.ok(Math.abs(gaugePct(sc, 35) - 100) < 1e-9);
+  assert.ok(Math.abs(gaugePct(sc, 27.5) - 50) < 1e-9);
+  assert.equal(gaugePct(sc, 10), 0);    // below min → clamped
+  assert.equal(gaugePct(sc, 99), 100);  // above max → clamped
+  assert.equal(gaugePct(sc, NaN), 0);   // no reading → 0
+});
+
+test('thresholdScale uses the bound entities range, with fallback', () => {
+  const hass = hassWith([
+    state('input_number.t_on', '29', { min: 20, max: 35 }),
+    state('input_number.t_off', '25', { min: 20, max: 35 }),
+    state('input_number.h_on', '93.4', { min: 50, max: 100 }),
+  ]);
+  const config = cleanConfig({ thresholds: {
+    temperature_on: 'input_number.t_on', temperature_off: 'input_number.t_off',
+    humidity_on: 'input_number.h_on',
+  } });
+  assert.deepEqual(thresholdScale('temperature', hass, config), { min: 20, max: 35 });
+  assert.deepEqual(thresholdScale('humidity', hass, config), { min: 50, max: 100 });
+  // no min/max declared → legacy fixed fallback
+  const bareHass = hassWith([state('input_number.x', '30', {})]);
+  const bareConfig = cleanConfig({ thresholds: { temperature_on: 'input_number.x' } });
+  assert.deepEqual(thresholdScale('temperature', bareHass, bareConfig), { min: 0, max: 50 });
+  assert.deepEqual(thresholdScale('humidity', bareHass, bareConfig), { min: 0, max: 100 });
+});
+
+test('bandGradient builds a tri-band risk gradient at the off/on stops', () => {
+  const sc = { min: 0, max: 100 };
+  const g = bandGradient(sc, 25, 60);
+  assert.ok(g.startsWith('linear-gradient(90deg,'));
+  assert.ok(g.includes('var(--gauge-green)'));
+  assert.ok(g.includes('var(--gauge-amber)'));
+  assert.ok(g.includes('var(--gauge-red)'));
+  // off=25 → 25% stop, on=60 → 60% stop
+  assert.ok(g.includes('25.00%'), 'off stop at 25%');
+  assert.ok(g.includes('60.00%'), 'on stop at 60%');
 });

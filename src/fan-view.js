@@ -20,7 +20,7 @@
 //     已開啟/已關閉/未知, reading labels 目前溫度/目前濕度, summary 臺開啟.
 
 import {
-  THRESHOLD_KEYS, escape, fanState, fmtReading, numberBounds, readNumberEntity, readSensor,
+  THRESHOLD_KEYS, escape, fanState, fmtReading, readSensor,
   subtitle, thresholdClass, thresholdViews, tileDiagnostics,
 } from './fan-model.js';
 import {
@@ -28,12 +28,14 @@ import {
   fmtEpochTime, matchEngineToItems,
 } from './engine-model.js';
 
-// Display CSS ported verbatim from the legacy card minus: gauge/threshold-demo
-// (M3), editor (M2), mode-row + resume button (decision #10 / M5 semantics),
-// and the legacy .device-details min-height (decision #10).
+// Display CSS ported verbatim from the legacy card minus: editor (M2),
+// mode-row + resume button (decision #10 / M5 semantics), and the legacy
+// .device-details min-height (decision #10). The threshold gauges were
+// re-ported in v1.0.2 — the M3 native-slider shortcut was a regression
+// against the plan's "design vocabulary must match v0.7.3" constraint.
 export const STYLES = `<style>
-    :host{display:block;min-width:0;--bg:#10171b;--surface:#1c282e;--inner:#142027;--text:#eef3f2;--muted:#b8c8c5;--border:#35444b;--accent:#f4cf5a;--good:#8cdbb3;--danger:#ffada5;color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-    :host([data-theme="light"]){--bg:#edf2ef;--surface:#fff;--inner:#e6eee9;--text:#21312e;--muted:#4f605b;--border:#c6d3cb;--accent:#155f55;--good:#16633d;--danger:#a83220}
+    :host{display:block;min-width:0;--bg:#10171b;--surface:#1c282e;--inner:#142027;--text:#eef3f2;--muted:#b8c8c5;--border:#35444b;--accent:#f4cf5a;--good:#8cdbb3;--danger:#ffada5;--gauge-green:#3e9668;--gauge-amber:#c2913c;--gauge-red:#a65751;--gauge-a:62%;--gauge-a2:68%;color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    :host([data-theme="light"]){--bg:#edf2ef;--surface:#fff;--inner:#e6eee9;--text:#21312e;--muted:#4f605b;--border:#c6d3cb;--accent:#155f55;--good:#16633d;--danger:#a83220;--gauge-green:#37946a;--gauge-amber:#b07d1a;--gauge-red:#c05248;--gauge-a:52%;--gauge-a2:58%}
     *{box-sizing:border-box}button{font:inherit;color:var(--text);background:var(--inner);border:1px solid var(--border);border-radius:8px;min-height:44px;padding:7px 11px;cursor:pointer;font-weight:650}button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}h2,h3,p{margin:0}small{color:var(--muted)}
     .card{container-type:inline-size;min-width:0;background:radial-gradient(circle at 8% -8%,#617d8120,transparent 38%),var(--bg);border:1px solid var(--border);border-radius:22px;padding:16px;box-shadow:0 14px 35px #0003}.header>div{min-width:0}.sub{overflow-wrap:anywhere}.header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:12px}.brand{font-size:10px;letter-spacing:.18em;color:var(--accent);font-weight:800;margin-bottom:5px}.header h2{font-size:23px}.sub{font-size:12px;color:var(--muted);margin-top:4px}.summary{color:var(--accent);font-size:12px;white-space:nowrap;border:1px solid var(--border);border-radius:20px;padding:7px 10px}
     .workspace{display:flex;flex-direction:column;gap:8px;min-width:0}.global{width:100%;min-width:0;border:1px solid var(--border);border-radius:12px;background:var(--surface)}.global summary{display:flex;align-items:center;flex-wrap:nowrap;gap:8px;min-height:48px;padding:4px 10px;cursor:pointer}.limit-pair{display:flex;align-items:baseline;gap:9px;flex:1 1 135px;min-width:0}.limit-pair span{color:var(--muted)}.limit-pair b{font-size:15px;white-space:nowrap}.global-body{border-top:1px solid var(--border);padding:12px 14px;display:flex;flex-direction:column;gap:6px}.global-body p{font-size:11px}.global-body strong{color:var(--accent)}
@@ -97,11 +99,43 @@ export const STYLES = `<style>
     .confirm-slot:empty{display:none}
     .confirm-bar{border:1px solid var(--danger);border-radius:10px;padding:9px 12px;font-size:12px;background:var(--surface)}
     .confirm-actions{display:flex;gap:8px;margin-top:8px}
-    .thr-row{display:flex;align-items:center;gap:8px;min-width:0}
-    .thr-row .thr-label{color:var(--muted);font-size:11px;white-space:nowrap}
-    .thr-row strong{font-size:12px;white-space:nowrap}
-    .thr-row input[type=range]{flex:1 1 60px;min-width:60px;accent-color:var(--accent)}
-    .thr-row .thr-entity{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    /* Threshold gauges (ported back from legacy v0.7.3 — the M3 native-slider
+       shortcut was a regression against the plan's "match v0.7.3" constraint).
+       Two groups (temperature/humidity), each a tri-band risk gradient with
+       draggable off/on grips + value chips. Card-only: writing happens on
+       drag-release via native services (no draft/CAS storage). */
+    .threshold-demo{min-width:0}
+    .threshold-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .threshold-group{border:1px solid var(--border);border-radius:10px;padding:10px;background:var(--inner);min-width:0}
+    .threshold-group h3{font-size:13px;margin:0 0 8px}
+    .gauge-wrap{position:relative;height:56px;margin:4px 0 2px;-webkit-user-select:none;user-select:none;touch-action:none}
+    .gauge{position:absolute;left:0;right:0;top:24px;height:10px;border-radius:5px;box-shadow:inset 0 1px 2px rgba(0,0,0,.25);background:color-mix(in srgb,var(--text) 8%,transparent)}
+    .gchip{position:absolute;top:0;transform:translateX(var(--chip-shift,-50%));font-size:11px;font-weight:700;white-space:nowrap;padding:1px 8px;border-radius:999px;background:var(--surface);box-shadow:0 1px 3px rgba(0,0,0,.25);pointer-events:none;z-index:4;border:1px solid var(--border);transition:transform .18s cubic-bezier(.34,1.5,.64,1),box-shadow .18s;font-variant-numeric:tabular-nums}
+    .gchip.off{color:var(--gauge-green)}
+    .gchip.on{color:var(--gauge-red)}
+    .gchip.live{transform:translateX(var(--chip-shift,-50%)) scale(1.18);font-weight:800;z-index:5}
+    .gchip.off.live{box-shadow:0 3px 12px color-mix(in srgb,var(--gauge-green) 45%,transparent)}
+    .gchip.on.live{box-shadow:0 3px 12px color-mix(in srgb,var(--gauge-red) 45%,transparent)}
+    .grip{position:absolute;top:7px;width:28px;height:44px;margin-left:-14px;z-index:3;touch-action:none;background:transparent;border:0;box-shadow:none;cursor:default;padding:0;min-height:0}
+    .grip:before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:8px;height:32px;border-radius:4px;border:1.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+    .grip.off:before{background:var(--gauge-green)}
+    .grip.on:before{background:var(--gauge-red)}
+    .grip:after{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:2px;height:12px;border-radius:1px;background:rgba(255,255,255,.85);pointer-events:none}
+    .grip.draggable{cursor:grab}
+    .grip.draggable:active{cursor:grabbing}
+    .grip.draggable:active:before{filter:brightness(1.12)}
+    .grip.draggable:focus-visible:before{outline:2px solid var(--accent);outline-offset:2px}
+    .grip[aria-disabled="true"]:before,.grip[aria-disabled="true"]:after{opacity:.55}
+    .g-edge{position:absolute;top:40px;left:0;font-size:10px;color:var(--muted);font-variant-numeric:tabular-nums}
+    .g-edge.max{left:auto;right:0}
+    .zone-legend{font-size:11px;color:var(--muted);margin:2px 0 0}
+    .zone-legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin:0 4px 0 10px;vertical-align:-1px}
+    .zone-legend i:first-child{margin-left:0}
+    .zone-legend .zg{background:var(--gauge-green)}
+    .zone-legend .za{background:var(--gauge-amber)}
+    .zone-legend .zr{background:var(--gauge-red)}
+    .help{font-size:11px;color:var(--muted);margin-top:6px}
+    @media(max-width:450px){.threshold-grid{grid-template-columns:1fr}}
     /* M5 fault banner + acknowledged capsule + faulted tiles (plan §8, decisions #8/#10). */
     .fault-slot:empty{display:none}
     .fault-banner{border:1px solid var(--danger);border-left:4px solid var(--danger);border-radius:12px;background:var(--surface);padding:10px 12px}
@@ -129,6 +163,73 @@ const hasEntity = (hass, id) => !!id && !!hass?.states?.[id];
 
 const moreInfoAttr = (hass, id) => (hasEntity(hass, id) ? ` data-more-info="${escape(id)}"` : '');
 
+// --- Threshold gauge geometry (ported from legacy v0.7.3) ------------------
+// Card-only adaptation: the scale derives from the bound threshold entities'
+// min/max (falling back to the legacy fixed ranges), so a drag always lands
+// inside the entity's valid range. Values are read live from entities; the
+// write happens on drag-release (fan-card.js) — there is no draft layer.
+export const gaugePct = (sc, value) => (Number.isFinite(value)
+  ? Math.max(0, Math.min(100, ((value - sc.min) / (sc.max - sc.min)) * 100))
+  : 0);
+
+export const thresholdScale = (metric, hass, config) => {
+  // Card-only: the gauge scale IS the bound entities' valid range, so every
+  // drag position maps to a value the entity accepts (a fixed legacy range
+  // would let drags land outside the entity and fail the write). Falls back
+  // to the legacy fixed ranges when an entity declares no min/max.
+  const fallbackMax = metric === 'temperature' ? 50 : 100;
+  let min = null;
+  let max = null;
+  for (const side of ['on', 'off']) {
+    const ent = config?.thresholds?.[`${metric}_${side}`];
+    const st = ent ? hass?.states?.[ent] : null;
+    const attrs = st?.attributes || {};
+    const lo = Number(attrs.min);
+    const hi = Number(attrs.max);
+    if (Number.isFinite(lo)) min = min === null ? lo : Math.min(min, lo);
+    if (Number.isFinite(hi)) max = max === null ? hi : Math.max(max, hi);
+  }
+  if (min === null) min = 0;
+  if (max === null) max = fallbackMax;
+  if (max <= min) max = min + fallbackMax;
+  return { min, max };
+};
+
+export const bandGradient = (sc, off, on) => {
+  const po = gaugePct(sc, off).toFixed(2);
+  const pc = gaugePct(sc, on).toFixed(2);
+  const g = 'color-mix(in srgb,var(--gauge-green) var(--gauge-a),transparent)';
+  const a = 'color-mix(in srgb,var(--gauge-amber) var(--gauge-a2),transparent)';
+  const r = 'color-mix(in srgb,var(--gauge-red) var(--gauge-a),transparent)';
+  return `linear-gradient(90deg,${g} 0%,${g} ${po}%,${a} ${po}%,${a} ${pc}%,${r} ${pc}%,${r} 100%)`;
+};
+
+// One threshold group (temperature or humidity): gauge band + off/on grips +
+// value chips + min/max edges. Values and positions are applied post-render
+// by the card element (positionGauges) because chip placement needs measuring.
+const thresholdGroup = (metric, name, unit, config) => {
+  const onEnt = config.thresholds?.[`${metric}_on`] || '';
+  const offEnt = config.thresholds?.[`${metric}_off`] || '';
+  const editable = !!(onEnt || offEnt);
+  const grip = (side) => {
+    const ent = side === 'on' ? onEnt : offEnt;
+    const label = side === 'on' ? '啟動上限' : '停止下限';
+    const ok = editable && !!ent;
+    return `<div class="grip ${side}${ok ? ' draggable' : ''}" data-grip="${metric}:${side}" data-entity="${escape(ent)}" role="slider" tabindex="${ok ? 0 : -1}" aria-label="${escape(name + label)}"${ok ? '' : ' aria-disabled="true"'}></div>`;
+  };
+  const chip = (side) => `<span class="gchip ${side}" data-chip="${metric}:${side}">—</span>`;
+  return `<section class="threshold-group" data-group="${metric}">
+      <h3>${escape(name)}控制門檻（${escape(unit)}）</h3>
+      <div class="gauge-wrap" data-wrap="${metric}">
+        <div class="gauge" data-band="${metric}"></div>
+        ${chip('off')}${chip('on')}${grip('off')}${grip('on')}
+        <span class="g-edge" data-edge-min="${metric}"></span>
+        <span class="g-edge max" data-edge-max="${metric}"></span>
+      </div>
+      <p class="help">${escape(name)}：超過上限可啟動；降至下限才允許停止。</p>
+    </section>`;
+};
+
 const globalStrip = (config, hass, thresholds, autoMode, expanded, engineStatus) => {
   const tOn = fmtLimit(thresholds.temperature_on);
   const tOff = fmtLimit(thresholds.temperature_off);
@@ -140,28 +241,21 @@ const globalStrip = (config, hass, thresholds, autoMode, expanded, engineStatus)
   const switchMarkup = switchBound
     ? `<button class="mode-switch" data-control-mode="${autoMode ? 'manual' : 'auto'}" role="switch" aria-label="全域自動控制" aria-checked="${autoMode}" title="${autoMode ? '點擊切換為手動(需確認)' : '點擊切換為自動'}"><span>${autoMode ? '自動' : '手動'}</span><span class="switch-track" aria-hidden="true"></span></button>`
     : '';
-  // M3: threshold rows carry native range sliders (write path:
-  // number.set_value / input_number.set_value — decision #2, plan §3.2).
-  const thrRow = (label, key, unit) => {
-    const entity = config.thresholds?.[key] || '';
-    const value = thresholds[key];
-    const bounds = numberBounds(entity ? hass?.states?.[entity] : null);
-    const slider = entity
-      ? `<input type="range" data-threshold="${key}" min="${bounds.min}" max="${bounds.max}" step="${bounds.step}" value="${Number.isFinite(value) ? value : bounds.min}" aria-label="${escape(label)}">`
-      : '';
-    return `<div class="thr-row"><span class="thr-label">${escape(label)}</span><strong data-thr-value="${key}">${fmtLimit(value)}${Number.isFinite(value) ? ' ' + escape(unit) : ''}</strong>${slider}<small class="thr-entity">${escape(entity || '未綁定')}</small></div>`;
-  };
   const statusRow = engineStatus.hasSummaries
     ? `<p class="engine-status">引擎驅動(D5):<strong>${engineStatus.actuationOn ? '開' : '關'}</strong> · 群組命中 <strong>${engineStatus.matched}/${engineStatus.enabledCount}</strong></p>`
     : '';
   const faultNote = engineStatus.faultTotal > 0
     ? `<p class="fault-note">結構故障 ${engineStatus.faultTotal} 項 — 至規則引擎檢查懸空參照</p>`
     : '';
+  // v1.0.2: threshold gauges (re-ported from v0.7.3) replace the M3 native
+  // range sliders. Write path: drag-release → number/input_number.set_value.
   const body = `<div class="global-body">`
-    + thrRow('溫度 ↑', 'temperature_on', '°C')
-    + thrRow('溫度 ↓', 'temperature_off', '°C')
-    + thrRow('濕度 ↑', 'humidity_on', '%')
-    + thrRow('濕度 ↓', 'humidity_off', '%')
+    + `<div class="threshold-demo"><div class="threshold-grid">`
+    + thresholdGroup('temperature', '溫度', '°C', config)
+    + thresholdGroup('humidity', '濕度', '%', config)
+    + `</div>`
+    + `<p class="zone-legend">色帶：<i class="zg"></i>低於停止下限<i class="za"></i>遲滯區（維持）<i class="zr"></i>高於啟動上限（需啟動）</p>`
+    + `</div>`
     + statusRow + faultNote
     + `</div>`;
   return `<details class="global"${expanded ? ' open' : ''}><summary aria-label="全域溫濕度上下限,展開或收折"><span class="limits"><span class="limit-pair"><span>溫度 ↑／↓</span><b>${escape(tOn)} / ${escape(tOff)} °C</b></span><span class="limit-pair"><span>濕度 ↑／↓</span><b>${escape(hOn)} / ${escape(hOff)} %</b></span></span>${switchMarkup}</summary>${body}</details>`;

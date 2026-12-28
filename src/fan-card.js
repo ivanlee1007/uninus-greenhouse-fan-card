@@ -11,7 +11,7 @@
 // markup; later renders patch the stable regions only.
 
 import { cleanConfig, fanService, readNumberEntity, switchService, thresholdService } from './fan-model.js';
-import { buildCardMarkup } from './fan-view.js';
+import { bandGradient, buildCardMarkup, gaugePct, thresholdScale } from './fan-view.js';
 import { collectFaults, detectEngine, faultKey, matchEngineToItems } from './engine-model.js';
 
 const nodeKey = (node) => (node.nodeType === 1
@@ -67,6 +67,7 @@ export class UninusGreenhouseFanCard extends HTMLElement {
     this._expanded = false; // details.global open state, kept across re-renders
     this._wired = false;
     this._ackFaults = new Set(); // M5 decision #8: acknowledged fault keys
+    this.gaugeDrag = null; // v1.0.2: active threshold-gauge drag {grip,mk,side,ent,value}
   }
 
   setConfig(value) {
@@ -140,8 +141,12 @@ export class UninusGreenhouseFanCard extends HTMLElement {
           this.openMoreInfo(more.getAttribute('data-more-info'));
         }
       });
-      // M3: threshold sliders commit on change (drag-end), never on input.
-      this.shadowRoot.addEventListener('change', (e) => this.handleChange(e));
+      // v1.0.2: threshold gauges — pointer drag + keyboard, write on release.
+      this.shadowRoot.addEventListener('pointerdown', (e) => this.onGaugePointerDown(e));
+      this.shadowRoot.addEventListener('pointermove', (e) => this.onGaugePointerMove(e));
+      this.shadowRoot.addEventListener('pointerup', (e) => this.onGaugePointerUp(e));
+      this.shadowRoot.addEventListener('pointercancel', (e) => this.onGaugePointerUp(e));
+      this.shadowRoot.addEventListener('keydown', (e) => this.onGaugeKeyDown(e));
       // toggle does not bubble — capture phase on the shadow root.
       this.shadowRoot.addEventListener('toggle', (e) => {
         if (e.target?.matches?.('details.global')) this._expanded = !!e.target.open;
@@ -216,15 +221,148 @@ export class UninusGreenhouseFanCard extends HTMLElement {
     this.render();
   }
 
-  handleChange(e) {
-    const slider = e.target.closest?.('input[type=range][data-threshold]');
-    if (!slider) return;
-    const key = slider.getAttribute('data-threshold');
-    const svc = thresholdService(this.config?.thresholds?.[key]);
-    if (!svc) return;
-    const value = Number(slider.value);
-    if (!Number.isFinite(value)) return;
-    this._hass?.callService?.(svc.domain, svc.service, { entity_id: svc.entity_id, value });
+  // --- v1.0.2 threshold gauges (ported from legacy v0.7.3) ----------------
+  // Card-only write model: drag moves a ghost value, release writes it once
+  // via the native service (number.set_value / input_number.set_value). There
+  // is no draft layer — the bound entity is the single source of truth.
+
+  // Read a metric's current off/on values from the bound entities.
+  gaugeValues(metric) {
+    const onEnt = this.config?.thresholds?.[`${metric}_on`];
+    const offEnt = this.config?.thresholds?.[`${metric}_off`];
+    return {
+      on: readNumberEntity(onEnt ? this._hass?.states?.[onEnt] : null),
+      off: readNumberEntity(offEnt ? this._hass?.states?.[offEnt] : null),
+    };
+  }
+
+  // Stop≤Start clamp: the off grip never crosses above on, the on grip never
+  // crosses below off; always inside the entity/scale range.
+  clampThreshold(metric, side, value) {
+    const sc = thresholdScale(metric, this._hass, this.config);
+    let v = Math.round(Math.max(sc.min, Math.min(sc.max, value)));
+    const { on, off } = this.gaugeValues(metric);
+    if (side === 'off' && Number.isFinite(on)) v = Math.min(v, Math.floor(on));
+    if (side === 'on' && Number.isFinite(off)) v = Math.max(v, Math.ceil(off));
+    return v;
+  }
+
+  // Paint one metric's gauge (band gradient, grip positions, chip text and
+  // placement, edge labels) from the given off/on values. Chip placement needs
+  // measurement, so this runs post-render, never inside the markup template.
+  paintMetric(metric, off, on) {
+    const wrap = this.shadowRoot.querySelector(`[data-wrap="${metric}"]`);
+    if (!wrap) return;
+    const sc = thresholdScale(metric, this._hass, this.config);
+    const band = wrap.querySelector('.gauge');
+    if (band) band.style.background = bandGradient(sc, off, on);
+    const em = wrap.querySelector(`[data-edge-min="${metric}"]`);
+    const eM = wrap.querySelector(`[data-edge-max="${metric}"]`);
+    if (em) em.textContent = String(sc.min);
+    if (eM) eM.textContent = String(sc.max);
+    const equal = Number.isFinite(off) && Number.isFinite(on) && off === on;
+    const W = wrap.clientWidth || 0;
+    for (const side of ['off', 'on']) {
+      const value = side === 'on' ? on : off;
+      const pct = gaugePct(sc, value);
+      const grip = wrap.querySelector(`[data-grip="${metric}:${side}"]`);
+      if (grip) {
+        grip.style.left = `${pct}%`;
+        if (Number.isFinite(value)) grip.setAttribute('aria-valuenow', String(value));
+        else grip.removeAttribute('aria-valuenow');
+        grip.setAttribute('aria-valuemin', String(sc.min));
+        grip.setAttribute('aria-valuemax', String(sc.max));
+      }
+      const chip = wrap.querySelector(`[data-chip="${metric}:${side}"]`);
+      if (chip) {
+        chip.textContent = Number.isFinite(value)
+          ? `${value} ${side === 'off' ? '停止' : '啟動'}` : '—';
+        const w = chip.offsetWidth || 0;
+        let ax = (pct / 100) * W;
+        if (equal) ax += side === 'off' ? -34 : 34; // avoid overlap when equal
+        chip.style.left = `${Math.max(w / 2, Math.min(W - w / 2, ax))}px`;
+      }
+    }
+  }
+
+  // Repaint every gauge from live entity values. During a drag the dragged
+  // side shows the pending (unwritten) value so a concurrent hass patch can't
+  // snap the grip back mid-drag.
+  positionGauges() {
+    if (!this.shadowRoot?.querySelector?.('.gauge-wrap')) return;
+    const drag = this.gaugeDrag;
+    for (const metric of ['temperature', 'humidity']) {
+      const { on, off } = this.gaugeValues(metric);
+      if (drag && drag.mk === metric && Number.isFinite(drag.value)) {
+        if (drag.side === 'on') this.paintMetric(metric, off, drag.value);
+        else this.paintMetric(metric, drag.value, on);
+        continue;
+      }
+      this.paintMetric(metric, off, on);
+    }
+  }
+
+  onGaugePointerDown(e) {
+    const grip = e.target.closest?.('.grip');
+    if (!grip || grip.getAttribute('aria-disabled') === 'true') return;
+    const ent = grip.getAttribute('data-entity');
+    if (!ent) return; // unbound side is not draggable
+    e.preventDefault();
+    const [mk, side] = grip.dataset.grip.split(':');
+    this.gaugeDrag = { grip, mk, side, ent, value: null };
+    try { grip.setPointerCapture(e.pointerId); } catch (_) { /* capture optional */ }
+    try { grip.focus({ preventScroll: true }); } catch (_) { /* focus optional */ }
+    const chip = this.shadowRoot.querySelector(`[data-chip="${mk}:${side}"]`);
+    if (chip) chip.classList.add('live');
+  }
+
+  onGaugePointerMove(e) {
+    const drag = this.gaugeDrag;
+    if (!drag) return;
+    const wrap = this.shadowRoot.querySelector(`[data-wrap="${drag.mk}"]`);
+    const band = wrap?.querySelector('.gauge');
+    if (!band) return;
+    const rect = band.getBoundingClientRect();
+    if (!rect.width) return;
+    const sc = thresholdScale(drag.mk, this._hass, this.config);
+    const raw = sc.min + ((e.clientX - rect.left) / rect.width) * (sc.max - sc.min);
+    drag.value = this.clampThreshold(drag.mk, drag.side, raw);
+    this.positionGauges(); // live ghost repaint (pending value)
+  }
+
+  onGaugePointerUp() {
+    const drag = this.gaugeDrag;
+    if (!drag) return;
+    this.gaugeDrag = null;
+    const chip = this.shadowRoot.querySelector(`[data-chip="${drag.mk}:${drag.side}"]`);
+    if (chip) chip.classList.remove('live');
+    if (Number.isFinite(drag.value)) {
+      const svc = thresholdService(drag.ent);
+      if (svc) this._hass?.callService?.(svc.domain, svc.service, { entity_id: svc.entity_id, value: drag.value });
+    }
+    this.positionGauges(); // snap back to entity truth until the write lands
+  }
+
+  onGaugeKeyDown(e) {
+    const grip = e.target.closest?.('.grip');
+    if (!grip || grip.getAttribute('aria-disabled') === 'true') return;
+    const ent = grip.getAttribute('data-entity');
+    if (!ent) return;
+    const [mk, side] = grip.dataset.grip.split(':');
+    const sc = thresholdScale(mk, this._hass, this.config);
+    const current = this.gaugeValues(mk)[side];
+    const base = Number.isFinite(current) ? current : sc.min;
+    let value;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') value = base + 1;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') value = base - 1;
+    else if (e.key === 'PageUp') value = base + 10;
+    else if (e.key === 'PageDown') value = base - 10;
+    else if (e.key === 'Home') value = sc.min;
+    else if (e.key === 'End') value = sc.max;
+    else return;
+    e.preventDefault();
+    const svc = thresholdService(ent);
+    if (svc) this._hass?.callService?.(svc.domain, svc.service, { entity_id: svc.entity_id, value: this.clampThreshold(mk, side, value) });
   }
 
   openMoreInfo(entityId) {
@@ -261,17 +399,14 @@ export class UninusGreenhouseFanCard extends HTMLElement {
         const fresh = next.content.querySelector(selector);
         if (old && fresh) patchLive(old, fresh);
       }
-      // Range inputs: sync the live property from entity state unless the
-      // slider is focused (mid-drag) — attribute-only updates never move a
-      // dirty input, so external edits would otherwise land stale.
-      for (const slider of this.shadowRoot.querySelectorAll('input[type=range][data-threshold]')) {
-        if (this.shadowRoot.activeElement === slider) continue;
-        const value = readNumberEntity(this._hass?.states?.[this.config.thresholds?.[slider.getAttribute('data-threshold')]]);
-        if (Number.isFinite(value)) slider.value = String(value);
-      }
     } else {
       this.shadowRoot.innerHTML = html;
     }
+    // v1.0.2: position the threshold gauges from live entity values. Chip
+    // placement needs measurement, so this always runs after render/patch.
+    // patchLive strips the JS-set style/aria attrs (the template lacks them);
+    // positionGauges re-applies them in the same frame, so no flicker.
+    this.positionGauges();
   }
 
   getCardSize() {
