@@ -1,0 +1,25 @@
+{
+  "name": "uninus-greenhouse-fan-card",
+  "version": "0.1.0",
+  "description": "Home Assistant Lovelace card — UNiNUS greenhouse fan group: fan animation, readings, manual control; control logic via uninus-greenhouse-rule-engine.",
+  "type": "module",
+  "main": "uninus-greenhouse-fan-card.js",
+  "scripts": {
+    "test": "node --test",
+    "build": "node scripts/build.mjs",
+    "check": "npm run build && npm test && node --check uninus-greenhouse-fan-card.js",
+    "ci": "npm run check && git diff --check"
+  },
+  "keywords": [
+    "home-assistant",
+    "lovelace",
+    "hacs",
+    "greenhouse",
+    "fan",
+    "custom-card"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "esbuild": "^0.25.6"
+  }
+}

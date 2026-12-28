@@ -1,0 +1,26 @@
+// UNiNUS Greenhouse Fan Card — entry point.
+//
+// Registers the card element with the UNPREFIXED tag name. HA's card picker
+// prepends `custom:` itself (cardKey / _renderCardElement); registering
+// `custom:<tag>` here would double-prefix it and the picker spins forever
+// (family pitfall, rule-engine-card v0.19.1).
+//
+// NO getConfigElement(): the on-card editor lands in M2. Returning an
+// unregistered editor element stalls the picker's add flow.
+
+import { UninusGreenhouseFanCard } from './fan-card.js';
+
+const TAG = 'uninus-greenhouse-fan-card';
+
+if (!customElements.get(TAG)) {
+  customElements.define(TAG, UninusGreenhouseFanCard);
+}
+
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === TAG)) {
+  window.customCards.push({
+    type: TAG,
+    name: 'UNiNUS Greenhouse Fan',
+    description: '溫室風扇卡片:風扇群組顯示與手動操作;控制邏輯由溫室規則引擎承擔',
+  });
+}
