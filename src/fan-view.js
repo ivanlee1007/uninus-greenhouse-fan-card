@@ -23,7 +23,10 @@ import {
   THRESHOLD_KEYS, escape, fanState, fmtReading, numberBounds, readNumberEntity, readSensor,
   subtitle, thresholdClass, thresholdViews, tileDiagnostics,
 } from './fan-model.js';
-import { detectEngine, engineGroupStatus, engineTileLines, matchEngineToItems } from './engine-model.js';
+import {
+  collectFaults, detectEngine, engineGroupStatus, engineTileLines, faultKey,
+  fmtEpochTime, matchEngineToItems,
+} from './engine-model.js';
 
 // Display CSS ported verbatim from the legacy card minus: gauge/threshold-demo
 // (M3), editor (M2), mode-row + resume button (decision #10 / M5 semantics),
@@ -99,6 +102,19 @@ export const STYLES = `<style>
     .thr-row strong{font-size:12px;white-space:nowrap}
     .thr-row input[type=range]{flex:1 1 60px;min-width:60px;accent-color:var(--accent)}
     .thr-row .thr-entity{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    /* M5 fault banner + acknowledged capsule + faulted tiles (plan §8, decisions #8/#10). */
+    .fault-slot:empty{display:none}
+    .fault-banner{border:1px solid var(--danger);border-left:4px solid var(--danger);border-radius:12px;background:var(--surface);padding:10px 12px}
+    .b-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .b-title{font-size:14px;font-weight:800;color:var(--danger)}
+    .b-chip{font-size:10px;font-weight:700;color:var(--danger);border:1px solid var(--danger);border-radius:999px;padding:1px 8px}
+    .b-ack{margin-left:auto;min-height:32px;padding:4px 12px;font-size:12px;border-color:var(--danger);color:var(--danger);background:transparent}
+    .b-body p{font-size:12px;margin-top:6px;overflow-wrap:anywhere}
+    .b-src{font-size:10px;color:var(--muted);margin-top:6px}
+    .fault-capsule{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--danger);border-radius:999px;background:var(--surface);color:var(--danger);font-size:11px;font-weight:700;padding:4px 12px;cursor:pointer}
+    .faulted{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger)}
+    .faulted .badge{color:var(--danger);font-weight:700}
+    .faulted .reason{color:var(--danger)}
   </style>`;
 
 const ICON_ON = '<svg class="action-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5 11 7-11 7Z"/></svg>';
@@ -151,7 +167,7 @@ const globalStrip = (config, hass, thresholds, autoMode, expanded, engineStatus)
   return `<details class="global"${expanded ? ' open' : ''}><summary aria-label="全域溫濕度上下限,展開或收折"><span class="limits"><span class="limit-pair"><span>溫度 ↑／↓</span><b>${escape(tOn)} / ${escape(tOff)} °C</b></span><span class="limit-pair"><span>濕度 ↑／↓</span><b>${escape(hOn)} / ${escape(hOff)} %</b></span></span>${switchMarkup}</summary>${body}</details>`;
 };
 
-const fanTile = (item, index, hass, thresholds, autoMode, showDetails, engineBundle) => {
+const fanTile = (item, index, hass, thresholds, autoMode, showDetails, engineBundle, fault, manualState) => {
   const fan = hasEntity(hass, item.fan_entity) ? hass.states[item.fan_entity] : null;
   const fs = fanState(fan);
   const on = fs === 'on';
@@ -166,13 +182,24 @@ const fanTile = (item, index, hass, thresholds, autoMode, showDetails, engineBun
     : thresholdClass(hum, thresholds.humidity_on, thresholds.humidity_off) === 'high' && autoMode ? 'threshold-high'
     : thresholdClass(hum, thresholds.humidity_on, thresholds.humidity_off) === 'low' && autoMode ? 'threshold-low' : '';
   const reason = tileDiagnostics(item, hass);
-  const itemClass = unknown ? 'off error' : on ? 'running' : 'off';
-  const badge = unknown ? '● 未知' : on ? '● 已開啟' : '● 已關閉';
+  // M5 decision 1(c): the manual buttons act ONLY while the group runs
+  // manual (auto_master off). No switch bound = card-only mode → act;
+  // unknown switch state → fail closed.
+  const btnAttrs = manualState === 'act'
+    ? ''
+    : ` disabled title="${manualState === 'unknown' ? '自動控制開關狀態無法使用' : '自動模式下停用(引擎控制中)'}"`;
+  const controls = `<div class="controls"><button data-fan="${escape(item.fan_entity)}" data-mode="on"${on ? ' class="selected"' : ''}${btnAttrs}>${ICON_ON}<span>開啟</span></button><button data-fan="${escape(item.fan_entity)}" data-mode="off"${!unknown && !on ? ' class="selected"' : ''}${btnAttrs}>${ICON_OFF}<span>關閉</span></button></div>`;
+  // M5 fault display (plan §8): badge 故障 + red border + reason line;
+  // the rotor animation still faithfully reflects the entity state.
+  const faulted = !!fault;
+  const stateClass = unknown ? 'off error' : on ? 'running' : 'off';
+  const itemClass = faulted ? `${stateClass} faulted` : stateClass;
+  const badge = fault ? '● 故障' : unknown ? '● 未知' : on ? '● 已開啟' : '● 已關閉';
+  const reasonText = fault
+    ? `${fmtEpochTime(fault.ts)} 引擎命令${fault.kind === 'on' ? '開啟' : '關閉'}後狀態未達轉 · 記錄未確認`
+    : reason;
+  const details = showDetails ? `<div class="device-details"><p class="reason" title="${escape(reasonText)}">${escape(reasonText)}</p></div>` : '';
   const key = escape(JSON.stringify([item.device_id || item.fan_entity, index]));
-  // M1: buttons are layout-complete but inert; M5 wires decision 1(c).
-  const disabled = ' disabled title="手動操作即將開放"';
-  const controls = `<div class="controls"><button data-fan="${escape(item.fan_entity)}" data-mode="on"${on ? ' class="selected"' : ''}${disabled}>${ICON_ON}<span>開啟</span></button><button data-fan="${escape(item.fan_entity)}" data-mode="off"${!unknown && !on ? ' class="selected"' : ''}${disabled}>${ICON_OFF}<span>關閉</span></button></div>`;
-  const details = showDetails ? `<div class="device-details"><p class="reason" title="${escape(reason)}">${escape(reason)}</p></div>` : '';
   // M3 engine trigger lines (plan M3: 成立規則、最後觸發、觸發次數、條件現值標籤)。
   // Rendered independently of show_device_details — this is the engine
   // integration, not legacy diagnostics.
@@ -191,10 +218,10 @@ const fanTile = (item, index, hass, thresholds, autoMode, showDetails, engineBun
 
 export const buildCardMarkup = (config, hass, options = {}) => {
   const thresholds = thresholdViews(config, hass);
-  const switchState = config.auto_master_switch ? hass?.states?.[config.auto_master_switch] : null;
+  const switchState = config.auto_master_switch ? hass?.states?.[config.auto_master_switch]?.state : undefined;
   // No switch bound = display-only group; treat as auto for reading styling
   // (legacy contract: threshold styling only while the group runs automatic).
-  const autoMode = !config.auto_master_switch || switchState?.state === 'on';
+  const autoMode = !config.auto_master_switch || switchState === 'on';
   const items = Array.isArray(config.items) ? config.items : [];
   const count = items.filter((item) => hass?.states?.[item.fan_entity]?.state === 'on').length;
   const sub = subtitle(config, hass);
@@ -206,12 +233,51 @@ export const buildCardMarkup = (config, hass, options = {}) => {
   const stripVisible = !!config.auto_master_switch || engineStatus.hasSummaries
     || THRESHOLD_KEYS.some((key) => !!config.thresholds?.[key]);
   const cardClass = `card layout-${config.layout}${config.lock_readings_right ? ' readings-right readings-' + config.readings_layout : ''}`;
-  const tiles = items.map((item, index) => fanTile(item, index, hass, thresholds, autoMode, config.show_device_details, match.fans[item.fan_entity])).join('')
+  // M5 faults (plan §8): the card element supplies the computation (shared
+  // with the ack handlers); computed here when absent (tests, first paint).
+  const faults = options.faults || collectFaults(engine, match, items, hass, options.now ?? Date.now() / 1000);
+  const acked = new Set(Array.isArray(options.ackedFaults) ? options.ackedFaults : []);
+  const nameOfFan = (fanId) => {
+    const it = items.find((x) => x && x.fan_entity === fanId);
+    return (it && it.name) || fanId;
+  };
+  const fanFaultLines = (faults.fanFaults || []).map((f) => {
+    const fanStateNow = hass?.states?.[f.fan]?.state;
+    const stayed = fanStateNow === (f.kind === 'on' ? 'off' : 'on')
+      ? (f.kind === 'on' ? '關' : '開') : '狀態無法使用';
+    return {
+      key: faultKey(f),
+      label: nameOfFan(f.fan),
+      html: `<strong>${escape(nameOfFan(f.fan))}</strong> ${escape(fmtEpochTime(f.ts))} 引擎命令${f.kind === 'on' ? '開啟' : '關閉'}後,狀態停留在「${stayed}」(引擎記錄未確認)。請檢查馬達、繼電器與電源。`,
+    };
+  });
+  const structuralLines = (faults.structuralFaults || []).map((s) => ({
+    key: s.key,
+    label: s.name,
+    html: `群組「${escape(s.name)}」結構故障 ${s.count} 項 — 至規則引擎檢查懸空參照。`,
+  }));
+  const allLines = [...fanFaultLines, ...structuralLines];
+  const unacked = allLines.filter((l) => !acked.has(l.key));
+  const ackedLines = allLines.filter((l) => acked.has(l.key));
+  let faultInner = '';
+  if (unacked.length) {
+    faultInner = `<div class="fault-banner" role="alert"><div class="b-head"><span class="b-title">風扇故障</span><span class="b-chip">${(faults.fanFaults || []).length ? '引擎記錄未確認' : '結構故障'}</span><button class="b-ack" data-ack="1">已知悉</button></div><div class="b-body">${unacked.map((l) => `<p>${l.html}</p>`).join('')}</div><p class="b-src">資料來源:引擎動態 feed 與故障感測器(唯讀指紋比對)</p></div>`;
+  } else if (ackedLines.length) {
+    faultInner = `<button class="fault-capsule" data-ack-open="1" role="button" tabindex="0" aria-label="故障已知悉,點擊展開橫幅">● 風扇故障 · ${escape(ackedLines.map((l) => l.label).join(' · '))} · 已知悉 · 點擊展開 ▸</button>`;
+  }
+  // M5 decision 1(c): manual-button gating. No switch → card-only mode acts;
+  // switch off → manual mode acts; switch on → engine drives, buttons disable;
+  // unknown switch state → fail closed.
+  const manualState = !config.auto_master_switch ? 'act'
+    : switchState === 'off' ? 'act' : switchState === 'on' ? 'auto' : 'unknown';
+  const faultByFan = {};
+  for (const f of faults.fanFaults || []) if (!faultByFan[f.fan]) faultByFan[f.fan] = f;
+  const tiles = items.map((item, index) => fanTile(item, index, hass, thresholds, autoMode, config.show_device_details, match.fans[item.fan_entity], faultByFan[item.fan_entity] || null, manualState)).join('')
     || '<p>尚未設定風扇子卡。</p>';
   // M3: turning the group auto_master OFF requires in-card confirmation
   // (rollup-causal precedent) — the bar lives in a stable patch region.
   const confirmBar = options.confirmOff
     ? `<div class="confirm-bar" role="alert">關閉自動控制?引擎將只記錄、不驅動風扇。<div class="confirm-actions"><button data-confirm="off">確認關閉</button><button data-confirm="cancel">取消</button></div></div>`
     : '';
-  return STYLES + `<section class="${cardClass}"><header class="header"><div><div class="brand">UNiNUS / GREENHOUSE</div><h2>${escape(config.title)}</h2>${sub ? `<p class="sub">${escape(sub)}</p>` : ''}</div><span class="summary">● ${count} / ${items.length} 臺開啟</span></header><div class="workspace">${stripVisible ? globalStrip(config, hass, thresholds, autoMode, !!options.expanded, engineStatus) : ''}<div class="confirm-slot">${confirmBar}</div><div class="fans">${tiles}</div></div><p class="card-note">動畫依開關回報</p></section>`;
+  return STYLES + `<section class="${cardClass}"><div class="fault-slot">${faultInner}</div><header class="header"><div><div class="brand">UNiNUS / GREENHOUSE</div><h2>${escape(config.title)}</h2>${sub ? `<p class="sub">${escape(sub)}</p>` : ''}</div><span class="summary">● ${count} / ${items.length} 臺開啟</span></header><div class="workspace">${stripVisible ? globalStrip(config, hass, thresholds, autoMode, !!options.expanded, engineStatus) : ''}<div class="confirm-slot">${confirmBar}</div><div class="fans">${tiles}</div></div><p class="card-note">動畫依開關回報</p></section>`;
 };

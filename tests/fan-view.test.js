@@ -242,3 +242,124 @@ test('M3: no engine -> pure display, switch enabled when bound', () => {
   assert.match(html2, /class="mode-switch"[^>]*aria-checked="true"/);
   assert.ok(!html2.includes('mode-switch" data-control-mode="manual" role="switch" aria-label="全域自動控制" aria-checked="true" disabled'));
 });
+
+// --- M5: fault banner, acknowledged capsule, manual gating ------------------
+
+const m5Ts = () => Math.floor(Date.now() / 1000) - 600;
+
+const m5Config = () => cleanConfig({
+  title: '溫室風扇 · 北區',
+  items: [
+    { name: '北區循環扇', fan_entity: 'fan.north', temperature_entity: 'sensor.north_t', humidity_entity: 'sensor.north_h' },
+    { name: '南區排氣扇', fan_entity: 'fan.south', temperature_entity: 'sensor.south_t', humidity_entity: 'sensor.south_h' },
+  ],
+  thresholds: {
+    temperature_on: 'input_number.t_on', temperature_off: 'input_number.t_off',
+    humidity_on: 'input_number.h_on', humidity_off: 'input_number.h_off',
+  },
+  auto_master_switch: 'switch.auto',
+});
+
+const faultHass = (extra = [], over = {}, ts = m5Ts()) => hassWith([
+  state('fan.north', over.north ?? 'off'), state('fan.south', 'off'),
+  state('sensor.north_t', '20', tempAttrs), state('sensor.north_h', '50', humAttrs),
+  state('sensor.south_t', '20', tempAttrs), state('sensor.south_h', '50', humAttrs),
+  state('input_number.t_on', '29', { min: 20, max: 35, step: 0.5 }),
+  state('input_number.t_off', '25', { min: 20, max: 35, step: 0.5 }),
+  state('input_number.h_on', '93.4', { min: 50, max: 100, step: 0.5 }),
+  state('input_number.h_off', '81', { min: 50, max: 100, step: 0.5 }),
+  state('switch.auto', over.switch ?? 'on'),
+  state('sensor.rule_north', 'no_match', {
+    friendly_name: '北區高溫開啟', group_id: 'g1',
+    actions: [{ kind: 'device_turn_on', target: 'fan.north' }],
+    conditions: [], last_fired: null, fired_count: 0, actuation_enabled: true,
+  }),
+  state('sensor.group_summary', '0/1', {
+    friendly_name: '北區群組', group_id: 'g1', matched: 0, enabled_count: 1, rules: [],
+    auto_master: true, actuation_enabled: true, semantics: {},
+  }),
+  state('sensor.engine_feed', 'x', {
+    recent: [{ group: 'g', rule: 'r', ts, cooldown_skipped: false,
+               actions: [{ kind: 'device_turn_on', target: 'fan.north', status: 'unconfirmed' }] }],
+    record_count: 3, actuation_enabled: true, semantics: {},
+  }),
+  state('binary_sensor.group_fault', over.faultOn ? 'on' : 'off', {
+    group_id: 'g1', faults: over.faultOn ? [{ kind: 'dangling' }] : [],
+  }),
+  ...extra,
+]);
+
+test('M5: unconfirmed fault renders the top banner with ack button', () => {
+  const html = buildCardMarkup(m5Config(), faultHass());
+  assert.ok(html.includes('<div class="fault-slot">'));
+  assert.ok(html.includes('fault-banner'));
+  assert.ok(html.includes('風扇故障'));
+  assert.ok(html.includes('引擎記錄未確認'));
+  assert.ok(html.includes('data-ack="1">已知悉</button>'));
+  assert.ok(html.includes('<strong>北區循環扇</strong>'));
+  assert.ok(html.includes('請檢查馬達、繼電器與電源'));
+  assert.ok(html.includes('資料來源:引擎動態 feed 與故障感測器'));
+  // banner sits at the very top of the card (before the header)
+  assert.ok(html.indexOf('fault-banner') < html.indexOf('<header class="header">'));
+});
+
+test('M5: acknowledged fault collapses to the capsule; capsule re-expands', () => {
+  const ts = m5Ts();
+  const key = `fan.north|on|${ts}`;
+  const acked = buildCardMarkup(m5Config(), faultHass([], {}, ts), { ackedFaults: [key] });
+  assert.ok(!acked.includes('<div class="fault-banner"')); // bare class name lives in CSS
+  assert.ok(acked.includes('<button class="fault-capsule"'));
+  assert.ok(acked.includes('data-ack-open="1"'));
+  assert.ok(acked.includes('北區循環扇'));
+  assert.ok(acked.includes('已知悉'));
+  assert.ok(acked.includes('點擊展開'));
+  // a NEW fault (different key) re-shows the full banner (decision #8)
+  const mixed = buildCardMarkup(m5Config(), faultHass(), { ackedFaults: ['fan.north|on|123'] });
+  assert.ok(mixed.includes('fault-banner'));
+});
+
+test('M5: no faults → empty fault slot', () => {
+  const html = buildCardMarkup(m5Config(), sampleHass());
+  assert.ok(html.includes('<div class="fault-slot"></div>'));
+});
+
+test('M5: faulted tile shows 故障 badge, red class and reason override', () => {
+  const html = buildCardMarkup(m5Config(), faultHass());
+  assert.ok(html.includes('fan-item off faulted'));
+  assert.ok(html.includes('● 故障'));
+  assert.match(html, /class="reason"[^>]*>.*記錄未確認/);
+  // the healthy sibling tile is untouched
+  assert.ok(html.includes('fan-item off" data-key='));
+});
+
+test('M5: structural fault joins the banner with its own chip', () => {
+  const html = buildCardMarkup(m5Config(), faultHass([], { faultOn: true }));
+  assert.ok(html.includes('結構故障'));
+  assert.ok(html.includes('北區群組'));
+  // structural-only (no fan fault) → chip switches to 結構故障
+  const noFeed = faultHass([state('sensor.engine_feed', 'x', { recent: [], record_count: 0, actuation_enabled: true, semantics: {} })], { faultOn: true });
+  const html2 = buildCardMarkup(m5Config(), noFeed);
+  assert.ok(html2.includes('<span class="b-chip">結構故障</span>'));
+  assert.ok(html2.includes('結構故障 1 項'));
+});
+
+test('M5 decision 1(c): manual buttons gate on the auto_master switch', () => {
+  const fanButtons = (html) => html.match(/<button data-fan="[^"]*" data-mode="[^"]*"[^>]*>/g) || [];
+  // switch ON (auto) → buttons disabled with the engine-conflict hint
+  const auto = buildCardMarkup(m5Config(), faultHass());
+  const autoBtns = fanButtons(auto);
+  assert.equal(autoBtns.length, 4);
+  assert.ok(autoBtns.every((b) => b.includes('disabled')));
+  assert.ok(auto.includes('自動模式下停用(引擎控制中)'));
+  // switch OFF (manual) → buttons enabled, no disabled attr
+  const manual = buildCardMarkup(m5Config(), faultHass([], { switch: 'off' }));
+  assert.ok(fanButtons(manual).every((b) => !b.includes('disabled')));
+  // switch bound but state unknown → fail closed
+  const unknown = buildCardMarkup(m5Config(), faultHass([], { switch: 'unknown' }));
+  assert.ok(fanButtons(unknown).every((b) => b.includes('disabled')));
+  assert.ok(unknown.includes('自動控制開關狀態無法使用'));
+  // no switch bound → card-only mode, buttons act
+  const bare = cleanConfig({ ...m5Config(), auto_master_switch: '' });
+  const bareHtml = buildCardMarkup(bare, faultHass());
+  assert.ok(fanButtons(bareHtml).every((b) => !b.includes('disabled')));
+});

@@ -10,8 +10,9 @@
 // and pointer capture survive state polling. First render installs the full
 // markup; later renders patch the stable regions only.
 
-import { cleanConfig, readNumberEntity, switchService, thresholdService } from './fan-model.js';
+import { cleanConfig, fanService, readNumberEntity, switchService, thresholdService } from './fan-model.js';
 import { buildCardMarkup } from './fan-view.js';
+import { collectFaults, detectEngine, faultKey, matchEngineToItems } from './engine-model.js';
 import { UninusGreenhouseFanCardEditor } from './fan-editor.js';
 
 const nodeKey = (node) => (node.nodeType === 1
@@ -43,7 +44,7 @@ const patchLive = (target, next) => {
   for (const old of original) if (!used.has(old) && old.parentNode === target) old.remove();
 };
 
-const PATCH_REGIONS = ['.header', '.global summary', '.global-body', '.fans', '.confirm-slot', '.card-note'];
+const PATCH_REGIONS = ['.header', '.global summary', '.global-body', '.fans', '.confirm-slot', '.fault-slot', '.card-note'];
 
 export class UninusGreenhouseFanCard extends HTMLElement {
   static get buildVersion() {
@@ -63,6 +64,7 @@ export class UninusGreenhouseFanCard extends HTMLElement {
     this._hass = null;
     this._expanded = false; // details.global open state, kept across re-renders
     this._wired = false;
+    this._ackFaults = new Set(); // M5 decision #8: acknowledged fault keys
   }
 
   setConfig(value) {
@@ -105,6 +107,30 @@ export class UninusGreenhouseFanCard extends HTMLElement {
           this.handleConfirm(cf.getAttribute('data-confirm'));
           return;
         }
+        // M5 decision #8: acknowledge collapses the banner into the capsule;
+        // the capsule re-expands it.
+        const ack = e.target.closest?.('button[data-ack]');
+        if (ack) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.ackAllFaults();
+          return;
+        }
+        const cap = e.target.closest?.('[data-ack-open]');
+        if (cap) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.expandFaults();
+          return;
+        }
+        // M5 decision 1(c): manual fan buttons (view gates disabled state).
+        const fanBtn = e.target.closest?.('button[data-fan]');
+        if (fanBtn && !fanBtn.disabled) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.manualFan(fanBtn.getAttribute('data-fan'), fanBtn.getAttribute('data-mode'));
+          return;
+        }
         const more = e.target.closest?.('[data-more-info]');
         if (more) {
           e.preventDefault();
@@ -122,7 +148,48 @@ export class UninusGreenhouseFanCard extends HTMLElement {
     this.render();
   }
 
-  // --- M3 write paths (native services only — plan §3.2) -----------------
+  // --- M5 write paths (native services only — plan §3.2) -----------------
+
+  // One fault computation per render/handler: engine detection → per-fan
+  // bundles → fault derivation. The view re-uses this exact result via
+  // options.faults, so banner lines and ack keys can never diverge.
+  currentFaults() {
+    const now = Date.now() / 1000;
+    const engine = detectEngine(this._hass?.states || {});
+    const items = this.config?.items || [];
+    const match = matchEngineToItems(engine, items);
+    return { now, ...collectFaults(engine, match, items, this._hass, now) };
+  }
+
+  currentFaultKeys(faults) {
+    return new Set([
+      ...(faults.fanFaults || []).map(faultKey),
+      ...(faults.structuralFaults || []).map((s) => s.key),
+    ]);
+  }
+
+  // Decision #8: acknowledging collapses the banner into the capsule; the
+  // acknowledgement lives as long as the fault condition does (pruned every
+  // render) and a NEW fault (new key) re-shows the full banner.
+  ackAllFaults() {
+    const faults = this.currentFaults();
+    for (const key of this.currentFaultKeys(faults)) this._ackFaults.add(key);
+    this.render();
+  }
+
+  expandFaults() {
+    const faults = this.currentFaults();
+    for (const key of this.currentFaultKeys(faults)) this._ackFaults.delete(key);
+    this.render();
+  }
+
+  // Decision 1(c): buttons only fire while enabled (view gates on the
+  // auto_master switch state); the service call is plain HA, never an
+  // engine backend command.
+  manualFan(fanId, mode) {
+    const svc = fanService(fanId, mode === 'on');
+    if (svc) this._hass?.callService?.(svc.domain, svc.service, { entity_id: svc.entity_id });
+  }
 
   handleModeSwitch() {
     const entityId = this.config?.auto_master_switch;
@@ -166,7 +233,18 @@ export class UninusGreenhouseFanCard extends HTMLElement {
   render() {
     if (!this.config) return;
     this.setAttribute('data-theme', this.config.theme);
-    const html = buildCardMarkup(this.config, this._hass, { expanded: this._expanded, confirmOff: this._confirmOff });
+    const faults = this.currentFaults();
+    // Prune stale acknowledgements: a resolved fault must never linger
+    // (decision #8), and a re-appearing fault is a NEW key → full banner.
+    const currentKeys = this.currentFaultKeys(faults);
+    this._ackFaults = new Set([...this._ackFaults].filter((k) => currentKeys.has(k)));
+    const html = buildCardMarkup(this.config, this._hass, {
+      expanded: this._expanded,
+      confirmOff: this._confirmOff,
+      ackedFaults: [...this._ackFaults],
+      now: faults.now,
+      faults: { fanFaults: faults.fanFaults, structuralFaults: faults.structuralFaults },
+    });
     const existing = this.shadowRoot.querySelector('.card');
     const canPatch = !!existing && !this._fullRender
       && typeof document !== 'undefined' && typeof document.createElement === 'function';

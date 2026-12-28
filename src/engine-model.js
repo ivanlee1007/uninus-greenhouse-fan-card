@@ -197,3 +197,94 @@ export const engineGroupStatus = (match) => {
     faultTotal,
   };
 };
+
+// --- M5 fault derivation (plan §8, decisions #4/#8) -------------------------
+//
+// A fan fault = the engine actually drove one of this card's fans and the
+// commanded state never arrived. Two record encodings are handled:
+//   - actions[].status === 'unconfirmed' — the engine's own negative
+//     terminal (feedback_check: commanded + waited + state never observed).
+//   - actions[].status === 'executed' with the fan's current state still
+//     contradicting the command after FAULT_GRACE_SECONDS — defensive
+//     fallback for records that carry only the step status.
+// Recovery per decision #8: once the fan reports the commanded state (or the
+// record ages out of the feed window), the fault condition is gone and the
+// banner/capsule remove themselves — a NEW fire (later ts) is a new key and
+// re-shows fully, never inheriting the old acknowledgement.
+
+export const FAULT_GRACE_SECONDS = 90;
+
+export const faultKey = (fault) => `${fault.fan}|${fault.kind}|${fault.ts}`;
+
+export const deriveFanFaults = (engine, items, hass, now = Date.now() / 1000) => {
+  const fanSet = new Set((items || []).map((it) => (it && it.fan_entity) || '').filter(Boolean));
+  const byFanKind = new Map();
+  for (const feed of engine?.feeds || []) {
+    for (const rec of (Array.isArray(feed.a?.recent) ? feed.a.recent : [])) {
+      if (!rec || rec.cooldown_skipped) continue;
+      const ts = Number(rec.ts);
+      if (!Number.isFinite(ts)) continue;
+      for (const action of (Array.isArray(rec.actions) ? rec.actions : [])) {
+        if (!action || typeof action !== 'object') continue;
+        const isOn = action.kind === 'device_turn_on';
+        const isOff = action.kind === 'device_turn_off';
+        if (!isOn && !isOff) continue;
+        const target = typeof action.target === 'string' ? action.target : '';
+        if (!fanSet.has(target)) continue;
+        const status = typeof action.status === 'string' ? action.status : '';
+        const fanState = hass?.states?.[target]?.state;
+        const expected = isOn ? 'on' : 'off';
+        if (status === 'unconfirmed') {
+          // Engine's own verdict — trust it unless the fan visibly recovered.
+          if (fanState === expected) continue;
+        } else if (status === 'executed' && now - ts >= FAULT_GRACE_SECONDS) {
+          // Card-side inference: require a definitive contradicting state.
+          if (fanState === expected) continue;
+          if (fanState !== 'on' && fanState !== 'off') continue;
+        } else {
+          continue; // record-only / pending / failed / skipped / too fresh
+        }
+        const dedupeKey = `${target}|${isOn ? 'on' : 'off'}`;
+        const prev = byFanKind.get(dedupeKey);
+        if (!prev || ts > prev.ts) {
+          byFanKind.set(dedupeKey, {
+            fan: target,
+            kind: isOn ? 'on' : 'off',
+            ts,
+            rule: typeof rec.rule === 'string' ? rec.rule : '',
+            group: typeof rec.group === 'string' ? rec.group : '',
+          });
+        }
+      }
+    }
+  }
+  return [...byFanKind.values()].sort((a, b) => b.ts - a.ts);
+};
+
+// Structural faults (plan §8 second source): linked group fault binary
+// sensors that are ON. One entry per group, carrying the linked summary's
+// friendly name when available.
+export const deriveStructuralFaults = (match) => {
+  const out = [];
+  const seen = new Set();
+  for (const fanId of Object.keys(match?.fans || {})) {
+    const bundle = match.fans[fanId];
+    for (const f of bundle.faults || []) {
+      const gid = f.a?.group_id;
+      if (!gid || seen.has(gid)) continue;
+      seen.add(gid);
+      if (f.st !== 'on') continue;
+      const summary = (bundle.summaries || []).find((s) => s.a?.group_id === gid);
+      const name = typeof summary?.a?.friendly_name === 'string' && summary.a.friendly_name
+        ? summary.a.friendly_name : gid;
+      const faults = Array.isArray(f.a?.faults) ? f.a.faults : [];
+      out.push({ key: `structural|${gid}`, groupId: gid, name, count: faults.length || 1, sensorId: f.id });
+    }
+  }
+  return out;
+};
+
+export const collectFaults = (engine, match, items, hass, now = Date.now() / 1000) => ({
+  fanFaults: deriveFanFaults(engine, items, hass, now),
+  structuralFaults: deriveStructuralFaults(match),
+});

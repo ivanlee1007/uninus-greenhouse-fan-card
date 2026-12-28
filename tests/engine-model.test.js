@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  actionTargetsFan, detectEngine, engineConditionChips, engineGroupStatus,
-  engineTileLines, fmtEpochTime, matchEngineToItems,
+  FAULT_GRACE_SECONDS, actionTargetsFan, collectFaults, detectEngine, deriveFanFaults,
+  deriveStructuralFaults, engineConditionChips, engineGroupStatus, engineTileLines,
+  faultKey, fmtEpochTime, matchEngineToItems,
 } from '../src/engine-model.js';
 
 const state = (id, s, attributes = {}) => ({ entity_id: id, state: String(s), attributes });
@@ -173,4 +174,120 @@ test('engineGroupStatus aggregates D5/auto_master/faults conservatively', () => 
     faultSensor('binary_sensor.f1', 'g1', false, []),
   ]));
   assert.equal(clean.faultTotal, 0);
+});
+
+// --- M5: fault derivation ---------------------------------------------------
+
+const feedWith = (records) => state('sensor.feed', 'x', {
+  recent: records, record_count: records.length, actuation_enabled: true, semantics: {},
+});
+const rec = (ts, actions, over = {}) => ({ ts, group: 'g', rule: 'r', cooldown_skipped: false, actions, ...over });
+const act = (kind, target, status) => ({ kind, target, status });
+const itemsTwo = [{ fan_entity: 'fan.north' }, { fan_entity: 'fan.south' }];
+
+test('deriveFanFaults: unconfirmed terminal is a fault; visible recovery clears it', () => {
+  const now = 1000000;
+  const engine = detectEngine(hassWith([
+    feedWith([rec(now - 600, [act('device_turn_on', 'fan.north', 'unconfirmed')])]),
+  ]).states);
+  const stillOff = hassWith([state('fan.north', 'off', {})]);
+  const faults = deriveFanFaults(engine, itemsTwo, stillOff, now);
+  assert.equal(faults.length, 1);
+  assert.equal(faults[0].fan, 'fan.north');
+  assert.equal(faults[0].kind, 'on');
+  assert.equal(faultKey(faults[0]), `fan.north|on|${now - 600}`);
+  // recovered (fan now reports the commanded state) → condition gone (decision #8)
+  const recovered = hassWith([state('fan.north', 'on', {})]);
+  assert.deepEqual(deriveFanFaults(engine, itemsTwo, recovered, now), []);
+  // fan unavailable: the engine's own verdict still stands
+  const gone = hassWith([state('fan.north', 'unavailable', {})]);
+  assert.equal(deriveFanFaults(engine, itemsTwo, gone, now).length, 1);
+});
+
+test('deriveFanFaults: executed fallback needs grace elapsed AND a contradiction', () => {
+  const now = 1000000;
+  const mk = (status, ts) => detectEngine(hassWith([feedWith([rec(ts, [act('device_turn_on', 'fan.north', status)])])]).states);
+  const off = hassWith([state('fan.north', 'off', {})]);
+  const on = hassWith([state('fan.north', 'on', {})]);
+  const unavailable = hassWith([state('fan.north', 'unavailable', {})]);
+  // grace elapsed + state contradicts → fault
+  assert.equal(deriveFanFaults(mk('executed', now - FAULT_GRACE_SECONDS - 10), itemsTwo, off, now).length, 1);
+  // still settling (within grace) → no fault
+  assert.equal(deriveFanFaults(mk('executed', now - 10), itemsTwo, off, now).length, 0);
+  // state matches the command → confirmed late, no fault
+  assert.equal(deriveFanFaults(mk('executed', now - 200), itemsTwo, on, now).length, 0);
+  // fan unavailable → no definitive contradiction on the inference path
+  assert.equal(deriveFanFaults(mk('executed', now - 200), itemsTwo, unavailable, now).length, 0);
+});
+
+test('deriveFanFaults: non-fault statuses, skips and foreign targets', () => {
+  const now = 1000000;
+  for (const status of ['record-only', 'pending', 'failed', 'skipped', '']) {
+    const engine = detectEngine(hassWith([feedWith([rec(now - 600, [act('device_turn_on', 'fan.north', status)])])]).states);
+    const off = hassWith([state('fan.north', 'off', {})]);
+    assert.equal(deriveFanFaults(engine, itemsTwo, off, now).length, 0, `status ${status || '(empty)'}`);
+  }
+  // cooldown-skipped records never fault
+  const skipped = detectEngine(hassWith([feedWith([rec(now - 600, [act('device_turn_on', 'fan.north', 'unconfirmed')], { cooldown_skipped: true })])]).states);
+  assert.equal(deriveFanFaults(skipped, itemsTwo, hassWith([state('fan.north', 'off', {})]), now).length, 0);
+  // foreign targets (not this card's fans) never fault
+  const foreign = detectEngine(hassWith([feedWith([rec(now - 600, [act('device_turn_on', 'fan.other', 'unconfirmed')])])]).states);
+  assert.equal(deriveFanFaults(foreign, itemsTwo, hassWith([state('fan.north', 'off', {})]), now).length, 0);
+  // turn_off unconfirmed + fan still on → kind off
+  const offFault = detectEngine(hassWith([feedWith([rec(now - 600, [act('device_turn_off', 'fan.north', 'unconfirmed')])])]).states);
+  const faults = deriveFanFaults(offFault, itemsTwo, hassWith([state('fan.north', 'on', {})]), now);
+  assert.equal(faults.length, 1);
+  assert.equal(faults[0].kind, 'off');
+});
+
+test('deriveFanFaults: dedupe keeps the newest record per fan+kind', () => {
+  const now = 1000000;
+  const engine = detectEngine(hassWith([
+    feedWith([
+      rec(now - 900, [act('device_turn_on', 'fan.north', 'unconfirmed')]),
+      rec(now - 300, [act('device_turn_on', 'fan.north', 'unconfirmed')]),
+    ]),
+  ]).states);
+  const faults = deriveFanFaults(engine, itemsTwo, hassWith([state('fan.north', 'off', {})]), now);
+  assert.equal(faults.length, 1);
+  assert.equal(faults[0].ts, now - 300);
+});
+
+test('deriveStructuralFaults: only ON fault sensors, one entry per group, named', () => {
+  const engine = detectEngine(hassWith([
+    ruleResult('sensor.rule_a', 'g1', 'fan.north'),
+    groupSummary('sensor.group_a', 'g1'),
+    state('sensor.group_a', '1/2', { friendly_name: '北區群組', group_id: 'g1', matched: 1, enabled_count: 2, rules: [], auto_master: true, actuation_enabled: true, semantics: {} }),
+    faultSensor('binary_sensor.f1', 'g1', true, [{ kind: 'dangling' }, { kind: 'dangling' }]),
+  ]).states);
+  // override: friendly summary with a name
+  engine.summaries = engine.summaries.map((s) => (s.id === 'sensor.group_a' ? { ...s, a: { ...s.a, friendly_name: '北區群組' } } : s));
+  const match = matchEngineToItems(engine, [{ fan_entity: 'fan.north' }]);
+  const faults = deriveStructuralFaults(match);
+  assert.equal(faults.length, 1);
+  assert.equal(faults[0].key, 'structural|g1');
+  assert.equal(faults[0].name, '北區群組');
+  assert.equal(faults[0].count, 2);
+  // OFF fault sensor → no entry
+  const offEngine = detectEngine(hassWith([
+    ruleResult('sensor.rule_a', 'g1', 'fan.north'),
+    groupSummary('sensor.group_a', 'g1'),
+    faultSensor('binary_sensor.f1', 'g1', false, []),
+  ]).states);
+  assert.deepEqual(deriveStructuralFaults(matchEngineToItems(offEngine, [{ fan_entity: 'fan.north' }])), []);
+});
+
+test('collectFaults bundles fan + structural sources', () => {
+  const now = 1000000;
+  const engine = detectEngine(hassWith([
+    ruleResult('sensor.rule_a', 'g1', 'fan.north'),
+    groupSummary('sensor.group_a', 'g1'),
+    faultSensor('binary_sensor.f1', 'g1', true, [{ kind: 'dangling' }]),
+    feedWith([rec(now - 600, [act('device_turn_on', 'fan.north', 'unconfirmed')])]),
+  ]).states);
+  const match = matchEngineToItems(engine, [{ fan_entity: 'fan.north' }]);
+  const hass = hassWith([state('fan.north', 'off', {}), state('binary_sensor.f1', 'on', { group_id: 'g1', faults: [{ kind: 'dangling' }] })]);
+  const { fanFaults, structuralFaults } = collectFaults(engine, match, [{ fan_entity: 'fan.north' }], hass, now);
+  assert.equal(fanFaults.length, 1);
+  assert.equal(structuralFaults.length, 1);
 });

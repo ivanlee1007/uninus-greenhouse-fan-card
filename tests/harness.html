@@ -25,6 +25,7 @@
   <button data-scene="fault">故障(未知+感測缺值)</button>
   <button data-scene="noengine">無引擎(純顯示)</button>
   <button data-scene="gfault">結構故障(故障感測器=開)</button>
+  <button data-scene="motorfault">馬達故障(命令開未達轉)</button>
 </div>
 <h2 class="section">卡片</h2>
 <div id="stage"></div>
@@ -85,6 +86,15 @@
     fault: { states: fanStates('unavailable').map((s) => (s.entity_id === 'sensor.south_t' || s.entity_id === 'sensor.south_h' ? st(s.entity_id, 'unavailable', s.attributes) : s)), engine: true },
     noengine: { states: fanStates('off').filter((s) => !s.entity_id.startsWith('sensor.rule') && !s.entity_id.startsWith('sensor.group') && !s.entity_id.startsWith('sensor.engine') && !s.entity_id.startsWith('binary_sensor.')), engine: false },
     gfault: { states: fanStates('off'), engine: true, faultOn: true },
+    motorfault: {
+      states: fanStates('off').map((s) => (s.entity_id === 'fan.north' ? st('fan.north', 'off', {}) : s)),
+      engine: true,
+      extraSensors: [st('sensor.engine_feed', '溫室風扇群組·北區高溫開啟', {
+        recent: [{ group: '溫室風扇群組', rule: '北區高溫開啟', ts: Math.floor(Date.now() / 1000) - 600, cooldown_skipped: false,
+                   actions: [{ kind: 'device_turn_on', target: 'fan.north', status: 'unconfirmed' }] }],
+        record_count: 8, actuation_enabled: true, semantics: {},
+      })],
+    },
   };
 
   let config = {
@@ -117,7 +127,7 @@
   window.__serviceCalls = [];
   const applyHass = () => {
     const scene = scenes[currentScene];
-    const all = scene.engine ? [...scene.states, ...engineSensors(!!scene.faultOn)] : scene.states;
+    const all = [...(scene.engine ? [...scene.states, ...engineSensors(!!scene.faultOn)] : scene.states), ...(scene.extraSensors || [])];
     const states = Object.fromEntries(all.map((s) => [s.entity_id, s]));
     const hass = { states, callService: (domain, service, data) => window.__serviceCalls.push({ domain, service, data }) };
     card.hass = hass;
